@@ -1,0 +1,14 @@
+# The release cycle of this Go library. The recipe is go-library, which this
+# repository carries itself in release-archetypes/go-library.yml until qits-ci
+# packages one (qits-3112).
+#
+# No artifacts yet: a Go module is published through the platform once
+# qits-3108/qits-3109 add `qits artifacts publish go --if-changed`. Then this
+# file declares
+#
+#   artifacts:
+#     - { type: go, name: qits-eventstream-golib, path: ., sbom: sbom.json }
+#
+# and the recipe gains its `release:` slot. Until then a release request runs
+# QA only, and a release publishes nothing.
+archetype: go-library

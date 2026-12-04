@@ -1,0 +1,50 @@
+# go-library: the release cycle of a Go library (role `golib`). A local recipe:
+# qits-ci reads it from this path because release.yml names `go-library` and
+# the qits-ci packaged set has no recipe of that name yet. qits-3112 moves it
+# into qits-ci-service's ci/src/main/resources/release-archetypes/; delete
+# this copy then, unless this repository needs to deviate.
+#
+# PHASE ONE ONLY (QA, on ReleaseRequestChanged). There is no `release:` slot:
+# publishing a Go module waits for qits-3108/qits-3109. Add it with the
+# `artifacts:` entry in release.yml.
+#
+# WHAT THE STEP NEEDS FROM THE RUNNER. Every step runs in the ci-slot image
+# (qits-1544), whatever `image:` says. That image gets Go 1.25 and gotestsum
+# in qits-3103. Until it does, this step fails on its first line, on purpose:
+# a QA gate that skipped the tests would pass a library nobody tested.
+#
+# MODULES. Without a GOPROXY row on the mirror (qits-3105) the go command
+# resolves dependencies from its default proxy, so the runner needs to reach
+# it. GOTOOLCHAIN=local stops go from downloading another toolchain when
+# go.mod asks for a newer one: the image's Go is the one that runs.
+#
+# REPORTS. Test results go to .qits-reports/go-*.xml (JUnit, from gotestsum)
+# and coverage to .qits-reports/go-cover.out (a Go cover profile). The report
+# hook (`qits ci report submit`) reads them once its Go parsers exist
+# (qits-3110); until then the files are written and not submitted.
+#
+# THE POSTGRES TESTS (outbox, catch-up, readiness) run only with
+# QITS_TEST_DATABASE_URL set and are skipped here; README.md says how to run
+# them locally. The unit tests cover publishing, the envelope and the schema
+# checksums.
+
+release-request:
+
+  # `image:` is kept only for the old parser; the ci-slot runner ignores it.
+  - name: vet and test
+    image: qits/build-images/ci-base:latest
+    timeout-seconds: 1200
+    script: |
+      for tool in go gotestsum; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+          echo "$tool is not on PATH: the ci-slot image has no Go toolchain yet (qits-3103)" >&2
+          exit 1
+        fi
+      done
+      export GOTOOLCHAIN=local
+      go version
+
+      mkdir -p .qits-reports
+      go vet ./...
+      gotestsum --format testname --junitfile .qits-reports/go-unit.xml -- \
+        -coverprofile=.qits-reports/go-cover.out -covermode=atomic ./...

@@ -1,0 +1,34 @@
+# AGENTS.md: qits-eventstream-golib
+
+The Go event bus client. Read README.md for what it does; this file is the
+rules for changing it.
+
+## Build
+
+    go vet ./... && go test ./...
+
+Go 1.25; `go.mod` says `go 1.25.0`, do not raise it. The postgres tests skip
+without `QITS_TEST_DATABASE_URL` (README.md, "Tests"). Run them after any
+change to the outbox, the catch-up or the schema.
+
+## Rules
+
+- **Announcements are never lost.** A publish that did not land goes to the
+  outbox; an unanswered attempt never spends the refusal budget; `Publish`
+  returns an error only when the event is not owed. Never add a path that drops
+  an event silently.
+- **The domain is written once**, in the `go.mod` module line.
+  `modulepath_test.go` fails on any other occurrence, docs included.
+- **No qits-integrations-golib import** until Go modules can be fetched
+  (qits-3108/qits-3109). Take small interfaces; keep the README wiring sample
+  one line per hook.
+- **Behaviour follows qits-eventstream-javalib**: the envelope bytes, the
+  backoff, the failure classes, the watermark and claim semantics. When a
+  contract there changes, change it here too.
+- **The schema is the Java library's.** The V files are byte copies; the
+  checksum test holds Flyway's values. Never edit one; add the next V file in
+  both libraries.
+- **The bearer goes to the events address only.** No redirects; no credentials, query
+  or token in an error or a log line.
+- **Consumers decode payloads into their own structs** (`Frame.Decode`). Never
+  add a dependency on another service's event types.
