@@ -16,7 +16,7 @@ It is one package, `eventstream`, at the module root:
 | `Migrations` | the schema, as `V<NNNN>__<description>.sql` files, versions zero-padded to four digits (`fs.FS`). |
 | `WithCause`, `CauseFrom` | the default causation context, when qits-integrations-golib is not wired in. |
 
-Build and test: `go vet ./... && go test ./...` with Go 1.25. It depends on pgx
+Build and test: `go vet ./... && go test ./...` with the ci-slot image's Go. It depends on pgx
 only. It does not import qits-integrations-golib (that module cannot be fetched
 yet, qits-3108/qits-3109); it takes small interfaces that the integrations
 library fills, one line each (below).

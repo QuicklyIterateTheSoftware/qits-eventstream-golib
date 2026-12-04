@@ -9,8 +9,8 @@
 # `artifacts:` entry in release.yml.
 #
 # WHAT THE STEP NEEDS FROM THE RUNNER. Every step runs in the ci-slot image
-# (qits-1544), whatever `image:` says. That image gets Go 1.25 and gotestsum
-# in qits-3103. Until it does, this step fails on its first line, on purpose:
+# (qits-1544), whatever `image:` says. That image has Go and gotestsum
+# (qits-3103). Without them this step fails on its first line, on purpose:
 # a QA gate that skipped the tests would pass a library nobody tested.
 #
 # MODULES. Without a GOPROXY row on the mirror (qits-3105) the go command

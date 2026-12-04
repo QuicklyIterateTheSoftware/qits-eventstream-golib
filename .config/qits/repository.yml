@@ -8,7 +8,7 @@ repository:
   # What kind of component this is; qits reads it from here, never from the name.
   archetype: LIBRARY
 
-# One-shot commands runnable from the workspace. They need Go 1.25 on PATH.
+# One-shot commands runnable from the workspace. They need the ci-slot image's Go on PATH.
 actions:
   - name: vet
     execute: go vet ./...
