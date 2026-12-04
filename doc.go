@@ -8,7 +8,7 @@
 //     forward through qits-events' log at start and on a schedule, and each
 //     event is claimed and handled in one transaction.
 //   - Ready is a readiness check that fails until the listeners have caught up.
-//   - Migrations is the schema, the same Flyway V files as the Java library.
+//   - Migrations is the schema this library owns, as V files.
 //
 // The package depends on pgx and small interfaces only (TokenSource, DB, an
 // *http.Client, context hooks), which qits-integrations-golib fills; see

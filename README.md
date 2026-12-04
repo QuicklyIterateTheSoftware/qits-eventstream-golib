@@ -13,7 +13,7 @@ It is one package, `eventstream`, at the module root:
 | `Event` | what a publisher states: name, payload, optional id, time, description, parent. |
 | `Frame` | an event as the log returns it. `Decode(&v)` reads the payload into your own struct. |
 | `Listener` | a durable listener: consumer id, names, optional `Selects`, `Handle`. |
-| `Migrations` | the schema, as Flyway-named V files (`fs.FS`). |
+| `Migrations` | the schema, as `V<n>__<description>.sql` files (`fs.FS`). |
 | `WithCause`, `CauseFrom` | the default causation context, when qits-integrations-golib is not wired in. |
 
 Build and test: `go vet ./... && go test ./...` with Go 1.25. It depends on pgx
@@ -67,7 +67,7 @@ id, err := bus.Publish(ctx, eventstream.Event{Name: "RepositoryCreated", Payload
 ```
 
 This sample was compiled against qits-integrations-golib at external/qits-3125.
-The deployment declares the database like a Java consumer does:
+The deployment declares the eventstream database:
 `resources: postgresql:eventstream:<database>` in `.config/qits/deployments.yml`
 gives `QITS_RESOURCE_EVENTSTREAM_URL`, `_USERNAME` and `_PASSWORD`.
 
@@ -142,8 +142,8 @@ A `Listener` gets every event it selects exactly once in effect, per
   `PruneHorizon` below it are pruned.
 - The handler's `ctx` carries the event's id as the cause
   (`Options.WithCausation`), so a publish or a call made there records it.
-- `ConsumerID` is storage, the same `listener_id` as in the Java library: a
-  service moving from Java to Go keeps its position by keeping the id.
+- `ConsumerID` is storage: it keys the claims and the watermark, so it must
+  survive renames.
 
 The claim transaction is in the eventstream database. A handler that writes to
 the service's own database cannot join it: make that write idempotent, since a
@@ -162,18 +162,12 @@ The Java check is UP during a boot grace; this one is DOWN until caught up
 
 ## Schema
 
-`Migrations` holds the Java library's `db/eventstream/migration/V1..V6`, byte
-for byte. Checked on 2026-12-04 against Flyway 11.7.2 and postgres 17:
-
-- Flyway ran the Java files; `db.Migrate` with `Migrations` then applied 0.
-- `db.Migrate` ran `Migrations` on an empty database; `flyway validate` with
-  the same files accepted all 6.
-- Both histories hold the same version, description, type (`SQL`), script and
-  checksum. Only `installed_by`, `installed_on` and `execution_time` differ,
-  which Flyway does not validate.
-
-`TestMigrationsMatchTheJavaLibrarysFlywayHistory` holds the recorded
-checksums. Never edit a V file: add the next one, here and in the Java library.
+`Migrations` holds this library's own schema, `V1__eventstream.sql`: three
+tables, `outbox_event`, `consumed_event` and `consumer_watermark`. A Go service
+starts with a fresh eventstream database; it never takes over a database the
+Java library migrated (owner ruling). Apply it with qits-integrations-golib's
+migrator, as in the sample above. Never edit an applied V file: add the next
+one.
 
 ## Tests
 

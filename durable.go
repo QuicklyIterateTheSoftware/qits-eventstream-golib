@@ -21,9 +21,7 @@ import (
 // on the next sweep. The order is the log's order.
 type Listener struct {
 	// ConsumerID keys the claims and the watermark. It is storage: it must
-	// survive renames, and a new value is a new consumer. It is the same
-	// listener_id the Java library writes, so a service moving to Go keeps
-	// its position by keeping the id.
+	// survive renames, and a new value is a new consumer.
 	ConsumerID string
 	// Names are the event names it wants; "*" means all.
 	Names []string

@@ -25,9 +25,9 @@ change to the outbox, the catch-up or the schema.
 - **Behaviour follows qits-eventstream-javalib**: the envelope bytes, the
   backoff, the failure classes, the watermark and claim semantics. When a
   contract there changes, change it here too.
-- **The schema is the Java library's.** The V files are byte copies; the
-  checksum test holds Flyway's values. Never edit one; add the next V file in
-  both libraries.
+- **The schema is this library's own** (owner ruling): a Go service starts
+  with a fresh database and never reuses a Java one. Keep only the tables the
+  code needs. Never edit an applied V file; add the next one.
 - **The bearer goes to the events address only.** No redirects; no credentials, query
   or token in an error or a log line.
 - **Consumers decode payloads into their own structs** (`Frame.Decode`). Never
