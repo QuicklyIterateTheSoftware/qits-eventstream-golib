@@ -8,9 +8,10 @@ rules for changing it.
     go vet ./... && go test ./...
 
 The `go` directive in `go.mod` follows the platform's ci-slot Go: raise it
-when the ci-slot image moves, never above it. The postgres tests skip
-without `QITS_TEST_DATABASE_URL` (README.md, "Tests"). Run them after any
-change to the outbox, the catch-up or the schema.
+when the ci-slot image moves, never above it. No test skips: the
+postgres tests start an embedded Postgres (README.md, "Tests"). Run them after
+any change to the outbox, the catch-up or the schema. `pgtest_test.go` is a copy
+of qits-integrations-golib's `pgtest/pgtest.go`; keep it equal when that changes.
 
 ## Rules
 

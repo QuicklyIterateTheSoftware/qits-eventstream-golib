@@ -224,14 +224,13 @@ func quietLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-// testDB returns a pool on a fresh schema with Migrations applied. The tests
-// that need it skip without QITS_TEST_DATABASE_URL (a postgres:// URL).
+// The postgres tests run on the package's embedded Postgres (pgtest_test.go).
+func TestMain(m *testing.M) { os.Exit(Run(m)) }
+
+// testDB returns a pool on a fresh schema with Migrations applied.
 func testDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	raw := os.Getenv("QITS_TEST_DATABASE_URL")
-	if raw == "" {
-		t.Skip("QITS_TEST_DATABASE_URL is not set")
-	}
+	raw := DSN(t)
 	ctx := context.Background()
 	admin, err := pgxpool.New(ctx, raw)
 	if err != nil {

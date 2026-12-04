@@ -171,12 +171,10 @@ one.
 
 ## Tests
 
-The postgres tests skip without `QITS_TEST_DATABASE_URL`:
-
-```sh
-docker run -d --rm --name pg -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:17-alpine
-QITS_TEST_DATABASE_URL='postgres://postgres:test@127.0.0.1:55432/postgres?sslmode=disable' go test ./...
-```
+No test skips (owner ruling): a test runs or fails. The postgres tests start an
+embedded Postgres with `pgtest_test.go`, a test-only copy of
+qits-integrations-golib's `pgtest` (its README says what it needs: `QITS_DOMAIN`
+and go's credential for qits-mirror, `GOAUTH`, unset means netrc).
 
 Each test makes its own schema. One test waits the real 5 s inline timeout.
 
