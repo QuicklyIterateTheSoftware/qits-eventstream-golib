@@ -201,3 +201,17 @@ carries in `.config/qits/release-archetypes/go-library.yml` until qits-ci
 packages it (qits-3112). It is QA only: `go vet`, then `gotestsum` with JUnit to
 `.qits-reports/go-unit.xml` and coverage to `.qits-reports/go-cover.out`.
 Publishing waits for qits-3108/qits-3109.
+
+## Pacts
+
+A service's pact with qits-events for the publish is qits-integrations-golib's
+`contracts.EventsPact`. This library gives it the probe that runs the real
+request code: `PactPublish` sends one fixed event (`PactEventBody`, byte for
+byte) with the given id, as `Publish`'s first attempt does, and answers nil when
+it was delivered and `ErrRejected` on a 400. A service passes both as they are:
+
+    contracts.EventsPact(t, contracts.EventsCalls{Publish: eventstream.PactPublish, Body: eventstream.PactEventBody})
+
+Change `PactEventBody` and the kit's expectation together: the consumer pacts
+fail until they agree. The catch-up reads have no kit yet; a service that
+listens for events gets a call-guard failure until they do.
