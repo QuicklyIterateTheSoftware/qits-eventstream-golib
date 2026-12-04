@@ -20,3 +20,4 @@ node_modules/
 .qits-reports/
 *.test
 cover.out
+.sbom/
