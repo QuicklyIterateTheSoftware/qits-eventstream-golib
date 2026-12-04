@@ -13,7 +13,7 @@ It is one package, `eventstream`, at the module root:
 | `Event` | what a publisher states: name, payload, optional id, time, description, parent. |
 | `Frame` | an event as the log returns it. `Decode(&v)` reads the payload into your own struct. |
 | `Listener` | a durable listener: consumer id, names, optional `Selects`, `Handle`. |
-| `Migrations` | the schema, as `V<n>__<description>.sql` files (`fs.FS`). |
+| `Migrations` | the schema, as `V<NNNN>__<description>.sql` files, versions zero-padded to four digits (`fs.FS`). |
 | `WithCause`, `CauseFrom` | the default causation context, when qits-integrations-golib is not wired in. |
 
 Build and test: `go vet ./... && go test ./...` with Go 1.25. It depends on pgx
@@ -162,7 +162,7 @@ The Java check is UP during a boot grace; this one is DOWN until caught up
 
 ## Schema
 
-`Migrations` holds this library's own schema, `V1__eventstream.sql`: three
+`Migrations` holds this library's own schema, `V0001__eventstream.sql`: three
 tables, `outbox_event`, `consumed_event` and `consumer_watermark`. A Go service
 starts with a fresh eventstream database; it never takes over a database the
 Java library migrated (owner ruling). Apply it with qits-integrations-golib's
