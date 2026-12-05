@@ -19,8 +19,12 @@ const (
 	readTimeout = 10 * time.Second
 )
 
-// pageSize is how many events one catch-up read asks for. A variable for tests.
-var pageSize = 200
+// PactPageSize is how many events one catch-up read asks for: the limit the
+// catch-up pact rows send.
+const PactPageSize = 200
+
+// pageSize is PactPageSize. A variable for tests.
+var pageSize = PactPageSize
 
 type outcome int
 

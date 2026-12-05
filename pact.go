@@ -38,7 +38,7 @@ func PactPublish(ctx context.Context, client *http.Client, eventsURL, id string)
 	if err != nil {
 		return err
 	}
-	c := newClient(&Options{EventsURL: strings.TrimRight(eventsURL, "/"), Client: client, Tokens: pactToken{}})
+	c := pactClient(client, eventsURL)
 	switch d := c.put(ctx, id, body); d.outcome {
 	case delivered:
 		return nil
@@ -52,3 +52,34 @@ func PactPublish(ctx context.Context, client *http.Client, eventsURL, id string)
 type pactToken struct{}
 
 func (pactToken) Token(context.Context) (string, error) { return "pact", nil }
+
+// PactNewest reads the newest event with one of names from qits-events at
+// eventsURL through client, as the first catch-up of a new listener does (the
+// same GET), for a consumer's pact test: contracts.EventsPact runs it against
+// a pact mock server. It reports whether the log held such an event. It is not
+// for production use.
+func PactNewest(ctx context.Context, client *http.Client, eventsURL string, names []string) (bool, error) {
+	f, err := pactClient(client, eventsURL).newest(ctx, names)
+	return f != nil, err
+}
+
+// PactAfter reads the first page of events with one of names from qits-events
+// at eventsURL through client, as a catch-up does from the start of the log
+// (the same GET). It returns how many events the page held and whether it was
+// the last page. It is not for production use.
+func PactAfter(ctx context.Context, client *http.Client, eventsURL string, names []string) (events int, last bool, err error) {
+	p, err := pactClient(client, eventsURL).after(ctx, names, "")
+	if err != nil {
+		return 0, false, err
+	}
+	for _, f := range p.Events {
+		if f.ID == "" || f.Name == "" || f.OccurredAt.IsZero() {
+			return 0, false, fmt.Errorf("eventstream: a frame without id, name or occurredAt: %+v", f)
+		}
+	}
+	return len(p.Events), p.NextCursor == nil, nil
+}
+
+func pactClient(client *http.Client, eventsURL string) *client {
+	return newClient(&Options{EventsURL: strings.TrimRight(eventsURL, "/"), Client: client, Tokens: pactToken{}})
+}

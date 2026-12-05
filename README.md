@@ -204,14 +204,24 @@ Publishing waits for qits-3108/qits-3109.
 
 ## Pacts
 
-A service's pact with qits-events for the publish is qits-integrations-golib's
-`contracts.EventsPact`. This library gives it the probe that runs the real
-request code: `PactPublish` sends one fixed event (`PactEventBody`, byte for
-byte) with the given id, as `Publish`'s first attempt does, and answers nil when
-it was delivered and `ErrRejected` on a 400. A service passes both as they are:
+A service's pact with qits-events is qits-integrations-golib's
+`contracts.EventsPact`. This library gives it the probes that run the real
+request code:
 
-    contracts.EventsPact(t, contracts.EventsCalls{Publish: eventstream.PactPublish, Body: eventstream.PactEventBody})
+- `PactPublish` sends one fixed event (`PactEventBody`, byte for byte) with the
+  given id, as `Publish`'s first attempt does, and answers nil when it was
+  delivered and `ErrRejected` on a 400.
+- `PactNewest` and `PactAfter` make the catch-up reads of a durable listener:
+  the newest event a new listener starts at, and the first page
+  (`PactPageSize` events, oldest first).
 
-Change `PactEventBody` and the kit's expectation together: the consumer pacts
-fail until they agree. The catch-up reads have no kit yet; a service that
-listens for events gets a call-guard failure until they do.
+A service passes them as they are, with its durable listeners:
+
+    contracts.EventsPact(t, contracts.EventsCalls{
+    	Publish: eventstream.PactPublish, Body: eventstream.PactEventBody,
+    	Newest: eventstream.PactNewest, After: eventstream.PactAfter, PageSize: eventstream.PactPageSize,
+    	Listeners: []contracts.CatchUpListener{{ConsumerID: "my-consumer", Names: []string{"BuildSuccessful"}}},
+    })
+
+Change `PactEventBody` or the read queries and the kit's expectation together:
+the consumer pacts fail until they agree.
