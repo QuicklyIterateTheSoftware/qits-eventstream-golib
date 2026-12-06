@@ -221,3 +221,49 @@ func TestFrameDecodeIntoLocalStruct(t *testing.T) {
 		t.Fatalf("%v %+v", err, local)
 	}
 }
+
+func TestFrameDecodeEmptyAndBrokenPayload(t *testing.T) {
+	var v struct{ N int }
+	if err := (Frame{Payload: "  "}).Decode(&v); err != nil || v.N != 0 {
+		t.Errorf("an empty payload is {}: %v %+v", err, v)
+	}
+	err := Frame{ID: "id-1", Name: "A", Payload: "{"}.Decode(&v)
+	if err == nil || !strings.Contains(err.Error(), "payload of A id-1") {
+		t.Errorf("a broken payload: %v", err)
+	}
+}
+
+func TestParseUUID(t *testing.T) {
+	for in, ok := range map[string]bool{
+		" 00000000-0000-4000-8000-00000000000A ": true,
+		"00000000-0000-4000-8000-00000000000":    false, // too short
+		"00000000a0000-4000-8000-000000000000":   false, // no dash at 8
+		"00000000-0000-4000-8000-00000000000g":   false, // not hex
+	} {
+		got, err := parseUUID(in)
+		if ok && (err != nil || got != "00000000-0000-4000-8000-00000000000a") {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+		if !ok && err == nil {
+			t.Errorf("%q was accepted", in)
+		}
+	}
+}
+
+// A payload nested deeper than encoding/json writes can not be made
+// canonical: Publish refuses it and sends nothing.
+func TestPublishRefusesAPayloadNestedTooDeep(t *testing.T) {
+	var v any = 1
+	for i := 0; i < 10001; i++ {
+		v = []any{v}
+	}
+	f := newFakeEvents(t)
+	b := newTestBus(t, f, failingDB{}, nil, nil)
+	if _, err := b.Publish(context.Background(), Event{Name: "X", Payload: v}); err == nil ||
+		!strings.Contains(err.Error(), "payload of X") {
+		t.Fatalf("got %v", err)
+	}
+	if f.putCount() != 0 {
+		t.Error("the event was sent")
+	}
+}

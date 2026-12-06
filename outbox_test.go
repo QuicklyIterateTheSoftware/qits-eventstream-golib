@@ -3,7 +3,10 @@ package eventstream
 import (
 	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,4 +156,166 @@ func TestCancelledCallerStillPublishes(t *testing.T) {
 	if f.putCount() != 1 {
 		t.Error("the event was not sent")
 	}
+}
+
+// owe puts one event in the outbox (a 500 answers it inline) and makes it due.
+func owe(t *testing.T, b *Bus, f *fakeEvents, c *clock) string {
+	t.Helper()
+	f.mu.Lock()
+	f.status = func(int) int { return http.StatusInternalServerError }
+	f.mu.Unlock()
+	id, err := b.Publish(context.Background(), Event{Name: "X"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.status = nil
+	f.mu.Unlock()
+	c.advance(time.Second)
+	return id
+}
+
+func TestSweepFailuresKeepTheEventOwed(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("the outbox can not be read", func(t *testing.T) {
+		b := newTestBus(t, newFakeEvents(t), failingDB{}, nil, nil)
+		if n, err := b.SweepOutbox(ctx); n != 0 || !errors.Is(err, errNoDB) || !strings.Contains(err.Error(), "read the outbox") {
+			t.Errorf("%d %v", n, err)
+		}
+	})
+
+	t.Run("a delivered row can not be deleted", func(t *testing.T) {
+		pool := testDB(t)
+		db := &hookDB{DB: pool, exec: func(sql string) error {
+			if strings.HasPrefix(sql, "delete from outbox_event") {
+				return errors.New("delete refused")
+			}
+			return nil
+		}}
+		f, c := newFakeEvents(t), newClock()
+		b := newTestBus(t, f, db, c, nil)
+		id := owe(t, b, f, c)
+		if n, err := b.SweepOutbox(ctx); n != 1 || err == nil || !strings.Contains(err.Error(), "delete delivered outbox row") {
+			t.Fatalf("%d %v", n, err)
+		}
+		if r, ok := readRow(t, pool, id); !ok || r.Status != "PENDING" {
+			t.Errorf("the row is gone or changed: %+v %v", r, ok)
+		}
+	})
+
+	t.Run("an attempt can not be recorded", func(t *testing.T) {
+		db := testDB(t)
+		f, c := newFakeEvents(t), newClock()
+		b := newTestBus(t, f, db, c, nil)
+		id := owe(t, b, f, c)
+		blockWrites(t, db, "outbox_event")
+		f.mu.Lock()
+		f.status = func(int) int { return http.StatusInternalServerError }
+		f.mu.Unlock()
+		if n, err := b.SweepOutbox(ctx); n != 1 || err == nil || !strings.Contains(err.Error(), "update outbox row") {
+			t.Fatalf("%d %v", n, err)
+		}
+		if r, _ := readRow(t, db, id); r.Status != "PENDING" || r.Attempts != 1 {
+			t.Errorf("row %+v", r)
+		}
+	})
+
+	t.Run("a stopped sweep does not count its attempt", func(t *testing.T) {
+		db := testDB(t)
+		f, c := newFakeEvents(t), newClock()
+		b := newTestBus(t, f, db, c, nil)
+		id := owe(t, b, f, c)
+		f.mu.Lock()
+		f.hang = make(chan struct{})
+		f.mu.Unlock()
+		sctx, cancel := context.WithCancel(ctx)
+		go func() {
+			eventually(t, "the PUT", func() bool { return f.putCount() == 2 })
+			cancel()
+		}()
+		if n, err := b.SweepOutbox(sctx); n != 1 || err != nil {
+			t.Fatalf("%d %v", n, err)
+		}
+		if r, _ := readRow(t, db, id); r.Status != "PENDING" || r.Attempts != 1 || r.Refusals != 1 {
+			t.Errorf("row %+v: the cancelled attempt was counted", r)
+		}
+	})
+
+	t.Run("a cancelled sweep leaves the rest", func(t *testing.T) {
+		pool := testDB(t)
+		sctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		db := &hookDB{DB: pool, afterExec: func(sql string) {
+			if strings.HasPrefix(sql, "delete from outbox_event") {
+				cancel()
+			}
+		}}
+		f, c := newFakeEvents(t), newClock()
+		b := newTestBus(t, f, db, c, nil)
+		first := owe(t, b, f, c)
+		second := owe(t, b, f, c)
+		if n, err := b.SweepOutbox(sctx); n != 1 || err != nil {
+			t.Fatalf("%d %v", n, err)
+		}
+		if _, ok := readRow(t, pool, first); ok {
+			t.Error("the first row was not delivered")
+		}
+		if r, ok := readRow(t, pool, second); !ok || r.Attempts != 1 {
+			t.Errorf("the second row was touched: %+v %v", r, ok)
+		}
+	})
+}
+
+// One outbox sweep at a time: a second caller returns at once.
+func TestOneOutboxSweepAtATime(t *testing.T) {
+	db := testDB(t)
+	f, c := newFakeEvents(t), newClock()
+	b := newTestBus(t, f, db, c, nil)
+	id := owe(t, b, f, c)
+	f.mu.Lock()
+	f.hang = make(chan struct{})
+	f.mu.Unlock()
+	done := make(chan int)
+	go func() {
+		n, _ := b.SweepOutbox(context.Background())
+		done <- n
+	}()
+	eventually(t, "the first sweep's PUT", func() bool { return f.putCount() == 2 })
+	if n, err := b.SweepOutbox(context.Background()); n != 0 || err != nil {
+		t.Errorf("a second sweep ran: %d %v", n, err)
+	}
+	close(f.hang)
+	if n := <-done; n != 1 {
+		t.Errorf("the first sweep tried %d", n)
+	}
+	if _, ok := readRow(t, db, id); ok {
+		t.Error("the row was not delivered")
+	}
+}
+
+// Run sweeps the outbox on its interval and logs a sweep that fails.
+func TestRunSweepsTheOutbox(t *testing.T) {
+	db := testDB(t)
+	f, c := newFakeEvents(t), newClock()
+	b := newTestBus(t, f, db, c, func(o *Options) { o.SweepInterval = 20 * time.Millisecond })
+	id := owe(t, b, f, c)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { b.Run(ctx); close(done) }()
+	eventually(t, "Run delivers the row", func() bool { _, ok := readRow(t, db, id); return !ok })
+	cancel()
+	<-done
+
+	logs := &logRecords{}
+	broken := newTestBus(t, f, failingDB{}, nil, func(o *Options) {
+		o.SweepInterval = 20 * time.Millisecond
+		o.Logger = slog.New(logs)
+	})
+	ctx, cancel = context.WithCancel(context.Background())
+	done = make(chan struct{})
+	go func() { broken.Run(ctx); close(done) }()
+	eventually(t, "the failed sweep is logged", func() bool { return logs.count(slog.LevelWarn, "outbox sweep failed") > 0 })
+	cancel()
+	<-done
 }
