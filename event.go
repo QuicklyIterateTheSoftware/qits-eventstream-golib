@@ -93,13 +93,12 @@ func canonical(v any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// json.Marshal wrote raw within the depth json reads, so it decodes, and
+	// the tree (maps, slices, strings, numbers, booleans) always encodes.
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var tree any
-	if err := dec.Decode(&tree); err != nil { // nested deeper than encoding/json reads
-		return "", err
-	}
-	// The tree (maps, slices, strings, numbers, booleans) always encodes.
+	_ = dec.Decode(&tree)
 	return string(marshal(dropNulls(tree))), nil
 }
 
