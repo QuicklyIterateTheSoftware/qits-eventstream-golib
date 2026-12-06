@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -289,4 +290,120 @@ func newTestBus(t *testing.T, f *fakeEvents, db DB, c *clock, mod func(*Options)
 		t.Fatal(err)
 	}
 	return b
+}
+
+// hookDB is the real database with hooks, for the failures a real database
+// cannot be made to show on demand. exec runs before each Exec; an error it
+// returns replaces the call. afterExec runs after each Exec.
+type hookDB struct {
+	DB
+	exec      func(sql string) error
+	afterExec func(sql string)
+	begin     func() error
+}
+
+func (h *hookDB) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if h.exec != nil {
+		if err := h.exec(sql); err != nil {
+			return pgconn.CommandTag{}, err
+		}
+	}
+	tag, err := h.DB.Exec(ctx, sql, args...)
+	if h.afterExec != nil {
+		h.afterExec(sql)
+	}
+	return tag, err
+}
+
+func (h *hookDB) Begin(ctx context.Context) (pgx.Tx, error) {
+	if h.begin != nil {
+		if err := h.begin(); err != nil {
+			return nil, err
+		}
+	}
+	return h.DB.Begin(ctx)
+}
+
+// blockWrites makes every insert and update of table fail; the rows already
+// there stay readable.
+func blockWrites(t *testing.T, db *pgxpool.Pool, table string) {
+	t.Helper()
+	if _, err := db.Exec(context.Background(),
+		"alter table "+table+" add constraint "+table+"_blocked check (false) not valid"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func unblockWrites(t *testing.T, db *pgxpool.Pool, table string) {
+	t.Helper()
+	if _, err := db.Exec(context.Background(), "alter table "+table+" drop constraint "+table+"_blocked"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// logRecords is a slog handler that keeps what the library logs.
+type logRecords struct {
+	mu   sync.Mutex
+	recs []slog.Record
+}
+
+func (l *logRecords) Enabled(context.Context, slog.Level) bool { return true }
+func (l *logRecords) WithAttrs([]slog.Attr) slog.Handler        { return l }
+func (l *logRecords) WithGroup(string) slog.Handler             { return l }
+func (l *logRecords) Handle(_ context.Context, r slog.Record) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.recs = append(l.recs, r.Clone())
+	return nil
+}
+
+// count returns how many lines at level contain part in their message.
+func (l *logRecords) count(level slog.Level, part string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, r := range l.recs {
+		if r.Level == level && strings.Contains(r.Message, part) {
+			n++
+		}
+	}
+	return n
+}
+
+// text returns every line, message and attributes, for a search.
+func (l *logRecords) text() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var b strings.Builder
+	for _, r := range l.recs {
+		b.WriteString(r.Message)
+		r.Attrs(func(a slog.Attr) bool {
+			b.WriteString(" " + a.String())
+			return true
+		})
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// tokens is a token source with a set answer that counts Invalidate calls.
+type tokens struct {
+	token       string
+	err         error
+	invalidated atomic.Int32
+}
+
+func (s *tokens) Token(context.Context) (string, error) { return s.token, s.err }
+func (s *tokens) Invalidate()                           { s.invalidated.Add(1) }
+
+// eventually waits up to 5 s for cond.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting: %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
