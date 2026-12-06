@@ -43,15 +43,16 @@ type row struct {
 
 // settle applies the outcome of one attempt to r. It reports whether r gave up.
 func (b *Bus) settle(r *row, d delivery) bool {
-	r.LastError = ptr(truncate(d.detail, 1024))
+	detail := truncate(d.detail, 1024)
+	r.LastError = ptr(detail)
 	switch d.outcome {
 	case rejected:
-		b.giveUp(r, "is refused for good (its id is in the log with other content)")
+		b.giveUp(r, "is refused for good (its id is in the log with other content)", detail)
 		return true
 	case refused:
 		r.Refusals++
 		if r.Refusals >= b.opts.MaxAttempts {
-			b.giveUp(r, "gave up")
+			b.giveUp(r, "gave up", detail)
 			return true
 		}
 	}
@@ -63,11 +64,11 @@ func (b *Bus) settle(r *row, d delivery) bool {
 	return false
 }
 
-func (b *Bus) giveUp(r *row, what string) {
+func (b *Bus) giveUp(r *row, what, detail string) {
 	r.Status = "FAILED"
 	r.Next = nil
 	b.log.Warn("event "+what, "event", r.ID, "name", r.Envelope.Name,
-		"attempts", r.Attempts, "refusals", r.Refusals, "detail", deref(r.LastError))
+		"attempts", r.Attempts, "refusals", r.Refusals, "detail", detail)
 }
 
 // enqueue stores an event whose inline attempt did not land.
@@ -132,12 +133,8 @@ func (b *Bus) SweepOutbox(ctx context.Context) (int, error) {
 			break
 		}
 		tried++
-		body, err := r.Envelope.body()
-		if err != nil { // cannot happen: every field is a string
-			return tried, err
-		}
 		attempt, cancel := context.WithTimeout(ctx, b.opts.PublishTimeout)
-		d := b.client.put(attempt, r.ID, body)
+		d := b.client.put(attempt, r.ID, r.Envelope.body())
 		cancel()
 		if d.outcome == delivered {
 			if _, err := b.opts.DB.Exec(ctx, `delete from outbox_event where id = $1`, r.ID); err != nil {
@@ -173,13 +170,6 @@ func truncate(s string, n int) string {
 		n--
 	}
 	return s[:n]
-}
-
-func deref(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
 }
 
 var errNotStored = errors.New("eventstream: the event was neither delivered nor stored in the outbox")

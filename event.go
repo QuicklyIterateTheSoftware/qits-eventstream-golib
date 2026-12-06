@@ -76,7 +76,8 @@ type envelope struct {
 	Publisher     *string `json:"publisher"`
 }
 
-func (e envelope) body() ([]byte, error) {
+// body never fails: every field is a string.
+func (e envelope) body() []byte {
 	return marshal(e)
 }
 
@@ -95,14 +96,11 @@ func canonical(v any) (string, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var tree any
-	if err := dec.Decode(&tree); err != nil {
+	if err := dec.Decode(&tree); err != nil { // nested deeper than encoding/json reads
 		return "", err
 	}
-	out, err := marshal(dropNulls(tree))
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
+	// The tree (maps, slices, strings, numbers, booleans) always encodes.
+	return string(marshal(dropNulls(tree))), nil
 }
 
 func dropNulls(v any) any {
@@ -123,15 +121,15 @@ func dropNulls(v any) any {
 	return v
 }
 
-// marshal is json.Marshal without HTML escaping and without the trailing newline.
-func marshal(v any) ([]byte, error) {
+// marshal is json.Marshal without HTML escaping and without the trailing
+// newline. Only for values encoding/json always writes: an envelope, or a
+// tree that json.Marshal wrote and json decoded.
+func marshal(v any) []byte {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+	_ = enc.Encode(v)
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 }
 
 // instant formats t as Java's Instant.toString does, at microsecond precision:
@@ -152,9 +150,7 @@ func instant(t time.Time) string {
 // newID returns an RFC 9562 version 7 UUID.
 func newID() string {
 	var b [16]byte
-	if _, err := rand.Read(b[6:]); err != nil {
-		panic(err) // crypto/rand does not fail on supported platforms
-	}
+	_, _ = rand.Read(b[6:]) // never returns an error: it crashes the program instead
 	var ms [8]byte
 	binary.BigEndian.PutUint64(ms[:], uint64(time.Now().UnixMilli()))
 	copy(b[:6], ms[2:])

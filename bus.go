@@ -91,10 +91,7 @@ func (b *Bus) Publish(ctx context.Context, e Event) (string, error) {
 	if b.opts.OriginTraceID != nil {
 		env.OriginTraceID = ptr(b.opts.OriginTraceID(ctx))
 	}
-	body, err := env.body()
-	if err != nil {
-		return "", fmt.Errorf("eventstream: envelope of %s %s: %w", e.Name, id, err)
-	}
+	body := env.body()
 
 	// The publish outlives a cancelled caller: an announcement must not be lost
 	// because the request that made it ended.
