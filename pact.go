@@ -24,14 +24,22 @@ const PactEventBody = `{"description":null,"environment":null,"name":"Deployment
 // against a pact mock server. It returns nil when the event was delivered and
 // ErrRejected on a 400. It is not for production use.
 func PactPublish(ctx context.Context, client *http.Client, eventsURL, id string) error {
-	payload, _ := canonical(map[string]string{"application": "qits-eventstream-pact"}) // a map of strings always encodes
+	payload, err := canonical(map[string]string{"application": "qits-eventstream-pact"})
+	if err != nil {
+		return err
+	}
 	env := envelope{
 		Name:       "DeploymentActive",
 		OccurredAt: instant(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
 		Payload:    &payload,
 		Publisher:  ptr("qits-eventstream-golib"),
 	}
-	switch d := pactClient(client, eventsURL).put(ctx, id, env.body()); d.outcome {
+	body, err := env.body()
+	if err != nil {
+		return err
+	}
+	c := pactClient(client, eventsURL)
+	switch d := c.put(ctx, id, body); d.outcome {
 	case delivered:
 		return nil
 	case rejected:

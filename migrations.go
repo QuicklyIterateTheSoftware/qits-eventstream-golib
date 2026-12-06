@@ -21,5 +21,10 @@ var migrations embed.FS
 // Never edit an applied file: add the next V file (V0002__…, four digits).
 var Migrations fs.FS
 
-// fs.Sub fails only on an invalid path name, and "migrations" is valid.
-func init() { Migrations, _ = fs.Sub(migrations, "migrations") }
+func init() {
+	sub, err := fs.Sub(migrations, "migrations")
+	if err != nil {
+		panic(err)
+	}
+	Migrations = sub
+}

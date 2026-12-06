@@ -267,3 +267,20 @@ func TestPublishRefusesAPayloadNestedTooDeep(t *testing.T) {
 		t.Error("the event was sent")
 	}
 }
+
+func TestMarshalReportsWhatItCanNotWrite(t *testing.T) {
+	if _, err := marshal(make(chan int)); err == nil {
+		t.Error("a channel was written")
+	}
+	got, err := marshal(map[string]string{"a": "<&>"})
+	if err != nil || string(got) != `{"a":"<&>"}` {
+		t.Errorf("got %s %v: want no HTML escaping and no newline", got, err)
+	}
+}
+
+func TestDeref(t *testing.T) {
+	s := "x"
+	if deref(nil) != "" || deref(&s) != "x" {
+		t.Error("deref")
+	}
+}
