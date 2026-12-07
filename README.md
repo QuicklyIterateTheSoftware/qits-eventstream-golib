@@ -85,6 +85,7 @@ goes to the events address and nowhere else. A `TokenSource` with an
 | `EventsURL` | `QITS_EVENTS_URL`, else `https://events.qits.$QITS_DOMAIN`. An origin only: no path, query or credentials. |
 | `Publisher` | `QITS_EVENTSTREAM_PUBLISHER`, else `OTEL_SERVICE_NAME` |
 | `Environment` | `QITS_ENVIRONMENT`, else `platform` |
+| `NamePrefix` | `QITS_EVENTSTREAM_NAME_PREFIX`, else none (see [Name prefix](#name-prefix)) |
 | `Disabled` | `QITS_EVENTSTREAM_ENABLED=false` |
 | `PublishTimeout` | 5 s, the inline attempt with its retries |
 | `MaxAttempts` | 5 refusals, the inline attempt included |
@@ -124,6 +125,38 @@ JSON string: keys sorted, no insignificant space, null object members left out,
 no HTML escaping. `occurredAt` is kept to microseconds and written as Java's
 `Instant` writes it, so a retry from the outbox sends the same bytes as the
 inline attempt. The parent is `Event.ParentID`, else `Options.Causation(ctx)`.
+
+## Name prefix
+
+`NamePrefix` puts a prefix before the name of every event the bus publishes:
+with `shadow.`, `ReleaseRequestChanged` goes out as
+`shadow.ReleaseRequestChanged`. It is for a service that runs in shadow beside
+the real one: no listener of the real name may act on its events.
+
+```go
+NamePrefix: func(ctx context.Context) string {
+	if flags.BoolOr(ctx, "release-go", false) { // the real flow
+		return ""
+	}
+	return "shadow."
+},
+```
+
+- `Publish` asks it once per call, with the caller's `ctx`, so a toggle can
+  decide it per call. A function rather than a string, because the other
+  per-call values (`Causation`, `OnBehalfOf`, `OriginTraceID`) are read the
+  same way. `QITS_EVENTSTREAM_NAME_PREFIX` sets one fixed prefix when the
+  field is nil.
+- The prefix is applied before the event is sent or stored in the outbox, so
+  qits-events only ever holds the prefixed name, and a retry sends the same.
+- A prefix starts with a letter and holds only letters, digits, `_`, `-` and
+  `.`. That is the event-name rule of qits-eventstream-javalib's event
+  selections; qits-events itself takes any name that is not blank and splits
+  its name filters at `,`. A bad prefix fails `New` (from the environment) or
+  `Publish` (from the function), and nothing is sent.
+- A listener gets a prefixed event only when it names the prefixed name:
+  `Names: []string{"shadow.ReleaseRequestChanged"}`. A listener of `*` gets
+  every event, prefixed or not.
 
 ## Consuming durably
 

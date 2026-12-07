@@ -35,7 +35,8 @@ func New(opts Options) (*Bus, error) {
 	return b, nil
 }
 
-// Publish announces e and returns its id.
+// Publish announces e and returns its id. With Options.NamePrefix, the event
+// goes out under the prefixed name.
 //
 // It tries the idempotent PUT /events/api/events/{id} at once. When that does
 // not land within PublishTimeout, the event goes to the outbox, and the
@@ -44,7 +45,8 @@ func New(opts Options) (*Bus, error) {
 //
 // A nil error means the event is delivered or owed by the outbox. An error
 // means it is neither: the event could not be built (no name, a bad id, a
-// payload encoding/json cannot write) or the outbox could not store it. The
+// bad name prefix, a payload encoding/json cannot write) or the outbox could
+// not store it. The
 // caller decides what that means for its own work. Cancelling ctx does not
 // cut the publish short; it only ends the causation and chain it carries.
 func (b *Bus) Publish(ctx context.Context, e Event) (string, error) {
@@ -59,12 +61,21 @@ func (b *Bus) Publish(ctx context.Context, e Event) (string, error) {
 	if e.Name == "" {
 		return "", fmt.Errorf("eventstream: event %s has no name", id)
 	}
+	name := e.Name
+	if b.opts.NamePrefix != nil {
+		if prefix := b.opts.NamePrefix(ctx); prefix != "" {
+			if err := checkPrefix(prefix); err != nil {
+				return "", fmt.Errorf("eventstream: event %s %s: %w", e.Name, id, err)
+			}
+			name = prefix + name
+		}
+	}
 	payload, err := canonical(e.Payload)
 	if err != nil {
-		return "", fmt.Errorf("eventstream: payload of %s %s: %w", e.Name, id, err)
+		return "", fmt.Errorf("eventstream: payload of %s %s: %w", name, id, err)
 	}
 	if b.opts.Disabled {
-		b.log.Debug("eventstream disabled: event not published", "event", id, "name", e.Name)
+		b.log.Debug("eventstream disabled: event not published", "event", id, "name", name)
 		return id, nil
 	}
 	occurred := e.OccurredAt
@@ -79,7 +90,7 @@ func (b *Bus) Publish(ctx context.Context, e Event) (string, error) {
 	env := envelope{
 		Description: ptr(e.Description),
 		Environment: ptr(b.opts.Environment),
-		Name:        e.Name,
+		Name:        name,
 		OccurredAt:  instant(occurred),
 		ParentID:    ptr(parent),
 		Payload:     &payload,
@@ -93,7 +104,7 @@ func (b *Bus) Publish(ctx context.Context, e Event) (string, error) {
 	}
 	body, err := env.body()
 	if err != nil {
-		return "", fmt.Errorf("eventstream: envelope of %s %s: %w", e.Name, id, err)
+		return "", fmt.Errorf("eventstream: envelope of %s %s: %w", name, id, err)
 	}
 
 	// The publish outlives a cancelled caller: an announcement must not be lost
@@ -103,17 +114,17 @@ func (b *Bus) Publish(ctx context.Context, e Event) (string, error) {
 	d := b.client.put(inline, id, body)
 	cancel()
 	if d.outcome == delivered {
-		b.log.Debug("event delivered", "event", id, "name", e.Name)
+		b.log.Debug("event delivered", "event", id, "name", name)
 		return id, nil
 	}
 	store, cancel := context.WithTimeout(base, 30*time.Second)
 	defer cancel()
 	if err := b.enqueue(store, id, env, occurred, d); err != nil {
-		b.log.Error("event was neither delivered nor stored in the outbox", "event", id, "name", e.Name,
+		b.log.Error("event was neither delivered nor stored in the outbox", "event", id, "name", name,
 			"attempt", d.detail, "error", err)
-		return id, fmt.Errorf("%w: %s %s: %v", errNotStored, e.Name, id, err)
+		return id, fmt.Errorf("%w: %s %s: %v", errNotStored, name, id, err)
 	}
-	b.log.Debug("event went to the outbox", "event", id, "name", e.Name, "detail", d.detail)
+	b.log.Debug("event went to the outbox", "event", id, "name", name, "detail", d.detail)
 	return id, nil
 }
 

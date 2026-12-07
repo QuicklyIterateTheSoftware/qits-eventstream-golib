@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -60,6 +61,18 @@ type Options struct {
 	// Environment is stamped on every envelope as `environment`. Default:
 	// QITS_ENVIRONMENT, else "platform".
 	Environment string
+
+	// NamePrefix gives the prefix put before the name of every event this bus
+	// publishes: "shadow." turns ReleaseRequestChanged into
+	// shadow.ReleaseRequestChanged. It is asked once per Publish, with the
+	// caller's ctx, so a service can decide it per call (from a toggle, for
+	// example). "" means no prefix. The name is changed before the event is
+	// sent or stored, so qits-events only ever holds the prefixed name, and a
+	// listener of the plain name does not get it. A prefix must start with a
+	// letter and hold only letters, digits, '_', '-' and '.', the event-name
+	// rule of the Java library's event selections; Publish refuses any other.
+	// Default: QITS_EVENTSTREAM_NAME_PREFIX, the same for every call.
+	NamePrefix func(ctx context.Context) string
 
 	// Causation reads the cause of a publish from the context: the id of the
 	// event or request this one happens because of. Default: CauseFrom.
@@ -130,6 +143,14 @@ func (o *Options) defaults() error {
 	}
 	if o.Environment == "" {
 		o.Environment = firstNonEmpty(os.Getenv("QITS_ENVIRONMENT"), "platform")
+	}
+	if o.NamePrefix == nil {
+		if prefix := strings.TrimSpace(os.Getenv("QITS_EVENTSTREAM_NAME_PREFIX")); prefix != "" {
+			if err := checkPrefix(prefix); err != nil {
+				return fmt.Errorf("eventstream: QITS_EVENTSTREAM_NAME_PREFIX: %w", err)
+			}
+			o.NamePrefix = func(context.Context) string { return prefix }
+		}
 	}
 	if o.Causation == nil {
 		o.Causation = CauseFrom
@@ -213,6 +234,21 @@ func eventsBase(raw string) (string, error) {
 		return "", fmt.Errorf("eventstream: the qits-events address %s://%s must be an origin with no path or query; the library appends /events/api/events itself", u.Scheme, u.Host)
 	}
 	return u.Scheme + "://" + u.Host, nil
+}
+
+// eventName is the rule of an event name in the Java library's event
+// selections (EventSelection): a letter, then letters, digits, '_', '-' or '.'.
+// qits-events itself takes any name that is not blank, and splits its name
+// filters at ','.
+var eventName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*$`)
+
+// checkPrefix refuses a prefix that would make a name the event selections
+// cannot name, or that a name filter would split.
+func checkPrefix(p string) error {
+	if !eventName.MatchString(p) {
+		return fmt.Errorf("the name prefix %q must start with a letter and hold only letters, digits, '_', '-' and '.'", p)
+	}
+	return nil
 }
 
 func setDuration(d *time.Duration, def time.Duration) {
