@@ -30,7 +30,8 @@ type fakeEvents struct {
 	srv *httptest.Server
 
 	mu     sync.Mutex
-	log    []Frame
+	log    []Frame // by occurredAt, then id: order=asc and the newest first
+	stored []Frame // in the order add stored them: order=stored
 	puts   []recordedPut
 	reads  []string
 	status func(n int) int // the answer to the n-th PUT (from 0); 201 when nil
@@ -96,6 +97,15 @@ func (f *fakeEvents) put(w http.ResponseWriter, r *http.Request) {
 func (f *fakeEvents) add(frames ...Frame) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	for _, fr := range frames {
+		known := false
+		for _, e := range f.stored {
+			known = known || fr.ID != "" && e.ID == fr.ID
+		}
+		if !known { // an id already in the log stays where it was stored
+			f.stored = append(f.stored, fr)
+		}
+	}
 	f.log = append(f.log, frames...)
 	sort.Slice(f.log, func(i, j int) bool {
 		a, b := f.log[i], f.log[j]
@@ -125,13 +135,17 @@ func (f *fakeEvents) list(w http.ResponseWriter, r *http.Request) {
 			names[s] = true
 		}
 	}
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if q.Get("order") == storedOrder {
+		f.storedPage(w, q.Get("cursor"), names, limit)
+		return
+	}
 	var match []Frame
 	for _, e := range f.log {
 		if len(names) == 0 || names[e.Name] {
 			match = append(match, e)
 		}
 	}
-	limit, _ := strconv.Atoi(q.Get("limit"))
 	var out page
 	if q.Get("order") != "asc" { // the newest first
 		for i := len(match) - 1; i >= 0 && len(out.Events) < limit; i-- {
@@ -164,6 +178,45 @@ func (f *fakeEvents) list(w http.ResponseWriter, r *http.Request) {
 	}
 	if out.Events == nil {
 		out.Events = []Frame{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// storedPage answers order=stored as qits-events does: the rows after the one
+// the cursor names, in the order they were stored. The cursor is a bare id or
+// the "<createdAt>,<id>" pair a page hands back; an id the log does not hold
+// is a 400. The caller holds f.mu.
+func (f *fakeEvents) storedPage(w http.ResponseWriter, cursor string, names map[string]bool, limit int) {
+	start := 0
+	if cursor != "" {
+		if _, id, pair := strings.Cut(cursor, ","); pair {
+			cursor = id
+		}
+		start = -1
+		for i, e := range f.stored {
+			if e.ID == cursor {
+				start = i + 1
+				break
+			}
+		}
+		if start < 0 {
+			http.Error(w, "cursor names no event in the log: "+cursor, http.StatusBadRequest)
+			return
+		}
+	}
+	out := page{Events: []Frame{}}
+	for i, e := range f.stored[start:] {
+		if len(names) > 0 && !names[e.Name] {
+			continue
+		}
+		if len(out.Events) == limit {
+			last := out.Events[limit-1]
+			c := strconv.Itoa(start+i) + "," + last.ID // the server's createdAt half is opaque here
+			out.NextCursor = &c
+			break
+		}
+		out.Events = append(out.Events, e)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(out)

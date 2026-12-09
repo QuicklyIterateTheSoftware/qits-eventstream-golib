@@ -124,10 +124,22 @@ type page struct {
 	NextCursor *string `json:"nextCursor"`
 }
 
-// after reads the next page of events strictly after cursor, oldest first.
+// storedOrder is qits-events' storage order: (createdAt, id), the order rows
+// became readable in. A watermark must page by it, never by the publisher's
+// occurredAt (order=asc): an outbox stores a retried row with its original
+// occurredAt minutes after rows that happened later, and an occurredAt
+// watermark is already past it when it becomes readable (qits-3637, as
+// qits-3633 in qits-eventstream-javalib).
+const storedOrder = "stored"
+
+// after reads the next page of events strictly after cursor, in the order the
+// log stored them. cursor is the id of the last row read, which qits-events
+// resolves to where that row was stored (an id it does not hold is a 400), or
+// "" for the first row it stored. qits-events holds back rows stored in its
+// last few seconds, so an insert that commits late cannot be paged past.
 func (c *client) after(ctx context.Context, names []string, cursor string) (page, error) {
 	q := url.Values{}
-	q.Set("order", "asc")
+	q.Set("order", storedOrder)
 	q.Set("limit", fmt.Sprint(pageSize))
 	setNames(q, names)
 	if cursor != "" {

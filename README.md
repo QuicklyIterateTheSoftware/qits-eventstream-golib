@@ -164,8 +164,16 @@ A `Listener` gets every event it selects exactly once in effect, per
 (`ConsumerID`, event id):
 
 - `Run` catches every listener up at once and then every `CatchupInterval`: it
-  pages `GET /events/api/events?order=asc&limit=200&name=…&cursor=…` forward
-  from the listener's watermark.
+  pages `GET /events/api/events?order=stored&limit=200&name=…&cursor=<event id>`
+  forward from the listener's watermark: in the order qits-events **stored**
+  the events, resuming after the id of the last one read, never by the
+  publisher's `occurredAt` (qits-3637, as qits-3633 in the Java library). An
+  outbox that could not deliver stores its event minutes later with the
+  original `occurredAt`; paged by `occurredAt`, that event landed behind a
+  watermark already past it and was never offered. A watermark written before
+  carries on from its id, with no migration. qits-events holds back events
+  stored in its last five seconds, so they arrive a sweep later; an id it does
+  not hold answers `400`, and the sweep reports `UNAVAILABLE` and tries again.
 - A new consumer starts at the head of the log (the newest matching event),
   unless `ReplayFromEpoch` is set.
 - Each event is claimed in `consumed_event` and handled in one transaction

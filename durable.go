@@ -18,7 +18,9 @@ import (
 // start and every CatchupInterval. Each event is claimed in consumed_event and
 // handled in one transaction: when Handle returns an error (or panics), the
 // claim is rolled back, the watermark stays, and the event is offered again
-// on the next sweep. The order is the log's order.
+// on the next sweep. The order is the order qits-events stored the events in
+// (order=stored), not their occurredAt: a late-stored event is still ahead of
+// the watermark.
 type Listener struct {
 	// ConsumerID keys the claims and the watermark. It is storage: it must
 	// survive renames, and a new value is a new consumer.
@@ -207,7 +209,7 @@ func (b *Bus) catchUpOne(ctx context.Context, l Listener) (res Result) {
 		if err := b.putWatermark(ctx, l.ConsumerID, last.OccurredAt, last.ID); err != nil {
 			return fail(Failed, fmt.Errorf("advance watermark: %w", err))
 		}
-		cursor = instant(last.OccurredAt) + "," + last.ID
+		cursor = last.ID
 		if p.NextCursor == nil {
 			break
 		}
@@ -234,15 +236,20 @@ func (b *Bus) initialize(ctx context.Context, l Listener) (string, error) {
 		return "", b.putWatermark(ctx, l.ConsumerID, epoch, "")
 	}
 	b.log.Info("durable consumer starts at the head of the log", "consumer", l.ConsumerID, "event", newest.ID)
-	return instant(newest.OccurredAt) + "," + newest.ID, b.putWatermark(ctx, l.ConsumerID, newest.OccurredAt, newest.ID)
+	return newest.ID, b.putWatermark(ctx, l.ConsumerID, newest.OccurredAt, newest.ID)
 }
 
 // watermark returns the listener's cursor; "" with found means the start of the log.
+//
+// The cursor is the event id alone, not <occurredAt>,<id> (qits-3637): the
+// catch-up pages in the order qits-events stored rows, and qits-events
+// resolves the id to that position. A watermark written under the old
+// occurredAt order carries over as it is, since its id still names a row, so
+// no migration is needed. occurred_at is still written, for the prune only.
 func (b *Bus) watermark(ctx context.Context, id string) (cursor string, found bool, err error) {
-	var at time.Time
 	var event *string
 	err = b.opts.DB.QueryRow(ctx,
-		`select occurred_at, event_id from consumer_watermark where listener_id = $1`, id).Scan(&at, &event)
+		`select event_id from consumer_watermark where listener_id = $1`, id).Scan(&event)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
@@ -252,7 +259,7 @@ func (b *Bus) watermark(ctx context.Context, id string) (cursor string, found bo
 	if event == nil || *event == "" {
 		return "", true, nil
 	}
-	return instant(at) + "," + *event, true, nil
+	return *event, true, nil
 }
 
 func (b *Bus) putWatermark(ctx context.Context, id string, at time.Time, event string) error {
@@ -263,7 +270,9 @@ func (b *Bus) putWatermark(ctx context.Context, id string, at time.Time, event s
 	return err
 }
 
-// prune drops the claims the watermark has passed by more than the horizon.
+// prune drops the claims the watermark has passed by more than the horizon. The
+// watermark's occurred_at need not rise in storage order; a late-stored last
+// row only makes the prune keep more.
 func (b *Bus) prune(ctx context.Context, id string) {
 	_, err := b.opts.DB.Exec(ctx, `delete from consumed_event where listener_id = $1
 	and handled_at < (select occurred_at from consumer_watermark where listener_id = $1) - $2 * interval '1 microsecond'`,

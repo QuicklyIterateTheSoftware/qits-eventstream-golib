@@ -53,8 +53,8 @@ func TestPactCatchUpReadsSendTheCatchUpQueries(t *testing.T) {
 	}
 	want := []string{
 		"GET /events/api/events?limit=1&name=BuildFailed%2CBuildSuccessful",
-		"GET /events/api/events?limit=200&name=BuildFailed%2CBuildSuccessful&order=asc",
-		"GET /events/api/events?limit=200&order=asc",
+		"GET /events/api/events?limit=200&name=BuildFailed%2CBuildSuccessful&order=stored",
+		"GET /events/api/events?limit=200&order=stored",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("sent\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

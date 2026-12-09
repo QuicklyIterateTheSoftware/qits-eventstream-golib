@@ -137,7 +137,7 @@ func TestReplayFromEpochAndSelects(t *testing.T) {
 	if claims != 2 {
 		t.Errorf("%d claims, want 2: an event Selects refused was stored", claims)
 	}
-	if got := fmt.Sprint(f.reads[0]); got != "limit=200&order=asc" {
+	if got := fmt.Sprint(f.reads[0]); got != "limit=200&order=stored" {
 		t.Errorf("first read %q: a replaying listener reads from the start with no name filter", got)
 	}
 }
@@ -532,7 +532,7 @@ func TestCatchUpEdgeCases(t *testing.T) {
 	t.Run("an empty page that is not the last", func(t *testing.T) {
 		db := testDB(t)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Query().Get("order") == "asc" {
+			if r.URL.Query().Get("order") == storedOrder {
 				_, _ = io.WriteString(w, `{"events":[],"nextCursor":"2026-12-01T00:00:00Z,x"}`)
 				return
 			}
@@ -633,5 +633,149 @@ func TestPruneDropsOldClaims(t *testing.T) {
 	}
 	if want := []string{frame(1, "A").ID, "recent"}; fmt.Sprint(ids) != fmt.Sprint(want) {
 		t.Errorf("claims %v, want %v", ids, want)
+	}
+}
+
+// qits-3637: a frame qits-events stored late is still offered, although it
+// happened before a frame this listener already swept. On 2026-12-09 an
+// outbox stored four verdicts of 08:03-08:04 at 08:05:40-45, after one of
+// 08:05:29 had been stored and swept; paged by occurredAt, the watermark was
+// already past all four.
+func TestALateStoredFrameWithAnOlderOccurredAtIsOffered(t *testing.T) {
+	db := testDB(t)
+	f := newFakeEvents(t)
+	f.add(frame(1, "A"))
+	rec := &recorder{}
+	b := newTestBus(t, f, db, newClock(), func(o *Options) {
+		o.Listeners = []Listener{{ConsumerID: "test.late", Names: []string{"A"}, Handle: rec.handle}}
+	})
+	ctx := context.Background()
+	if r := b.CatchUpOne(ctx, "test.late"); !r.ReachedLogHead() || r.Handled != 0 {
+		t.Fatalf("start at the head: %+v", r)
+	}
+	f.add(frame(46, "A"))
+	if r := b.CatchUpOne(ctx, "test.late"); !r.ReachedLogHead() || r.Handled != 1 {
+		t.Fatalf("the frame that happened later: %+v", r)
+	}
+
+	// The outbox retry: stored now, with the instants the events happened at.
+	f.add(frame(3, "A"), frame(30, "A"))
+	if r := b.CatchUpOne(ctx, "test.late"); !r.ReachedLogHead() || r.Handled != 2 {
+		t.Fatalf("the late frames: %+v", r)
+	}
+	want := []string{frame(46, "A").ID, frame(3, "A").ID, frame(30, "A").ID}
+	if got := rec.ids(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("handled %v, want %v", got, want)
+	}
+	if _, ev := watermarkOf(t, db, "test.late"); ev == nil || *ev != frame(30, "A").ID {
+		t.Errorf("watermark %v, want the last frame stored", ev)
+	}
+	f.mu.Lock()
+	last := f.reads[len(f.reads)-1]
+	f.mu.Unlock()
+	if want := "cursor=" + frame(46, "A").ID + "&limit=200&name=A&order=stored"; last != want {
+		t.Errorf("the sweep read %q, want %q: it resumes from the id it kept, in storage order", last, want)
+	}
+}
+
+// Nothing is lost while qits-events cannot be read: every frame stored in the
+// outage, a late-stored one among them, arrives on the next sweep, and a frame
+// already claimed before it is not handled twice.
+func TestFramesStoredDuringAnOutageArriveOnTheNextSweepAndNoneTwice(t *testing.T) {
+	db := testDB(t)
+	f := newFakeEvents(t)
+	f.add(frame(1, "A"))
+	rec := &recorder{failOn: map[string]int{}}
+	b := newTestBus(t, f, db, newClock(), func(o *Options) {
+		o.Listeners = []Listener{{ConsumerID: "test.outage", Names: []string{"A"}, Handle: rec.handle}}
+	})
+	ctx := context.Background()
+	if r := b.CatchUpOne(ctx, "test.outage"); !r.ReachedLogHead() {
+		t.Fatalf("start at the head: %+v", r)
+	}
+
+	// Frame 60 is claimed and handled; 65 fails, so the watermark stays put
+	// and 60 will be read again.
+	f.add(frame(60, "A"), frame(65, "A"))
+	rec.failOn[frame(65, "A").ID] = 1
+	if r := b.CatchUpOne(ctx, "test.outage"); r.Status != Failed || r.Handled != 1 {
+		t.Fatalf("the sweep before the outage: %+v", r)
+	}
+
+	f.mu.Lock()
+	f.down = true
+	f.mu.Unlock()
+	f.add(frame(70, "A"), frame(5, "A"), frame(80, "A"))
+	if r := b.CatchUpOne(ctx, "test.outage"); r.Status != Unavailable || r.Handled != 0 {
+		t.Fatalf("a sweep in the outage: %+v", r)
+	}
+	f.mu.Lock()
+	f.down = false
+	f.mu.Unlock()
+
+	if r := b.CatchUpOne(ctx, "test.outage"); !r.ReachedLogHead() || r.Handled != 4 {
+		t.Fatalf("the sweep after the outage: %+v", r)
+	}
+	want := []string{frame(60, "A").ID, frame(65, "A").ID, frame(70, "A").ID, frame(5, "A").ID, frame(80, "A").ID}
+	if got := rec.ids(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("handled %v, want %v: each once, in storage order", got, want)
+	}
+	if n := claimsOf(t, db, "test.outage"); n != 5 {
+		t.Errorf("%d claims, want 5", n)
+	}
+	if _, ev := watermarkOf(t, db, "test.outage"); ev == nil || *ev != frame(80, "A").ID {
+		t.Errorf("watermark %v, want the last frame stored", ev)
+	}
+}
+
+// A watermark written under the occurredAt order carries over: its id is the
+// resume point, with no migration.
+func TestAnExistingWatermarkResumesFromItsID(t *testing.T) {
+	db := testDB(t)
+	f := newFakeEvents(t)
+	f.add(frame(1, "A"), frame(2, "A"), frame(3, "A"))
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `insert into consumer_watermark (listener_id, occurred_at, event_id) values ('test.old', $1, $2)`,
+		frame(2, "A").OccurredAt, frame(2, "A").ID); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recorder{}
+	b := newTestBus(t, f, db, newClock(), func(o *Options) {
+		o.Listeners = []Listener{{ConsumerID: "test.old", Names: []string{"A"}, Handle: rec.handle}}
+	})
+	if r := b.CatchUpOne(ctx, "test.old"); !r.ReachedLogHead() || r.Handled != 1 {
+		t.Fatalf("%+v", r)
+	}
+	if got, want := fmt.Sprint(rec.ids()), fmt.Sprint([]string{frame(3, "A").ID}); got != want {
+		t.Errorf("handled %s, want %s", got, want)
+	}
+	f.mu.Lock()
+	first := f.reads[0]
+	f.mu.Unlock()
+	if want := "cursor=" + frame(2, "A").ID + "&limit=200&name=A&order=stored"; first != want {
+		t.Errorf("the first read %q, want %q", first, want)
+	}
+}
+
+// A watermark whose id qits-events does not hold is answered 400: the sweep
+// reports the log unavailable and moves nothing, rather than guessing.
+func TestAWatermarkTheLogDoesNotHoldIsUnavailable(t *testing.T) {
+	db := testDB(t)
+	f := newFakeEvents(t)
+	f.add(frame(1, "A"))
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `insert into consumer_watermark (listener_id, occurred_at, event_id) values ('test.gone', $1, 'gone')`,
+		frame(1, "A").OccurredAt); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recorder{}
+	b := newTestBus(t, f, db, newClock(), func(o *Options) {
+		o.Listeners = []Listener{{ConsumerID: "test.gone", Names: []string{"A"}, Handle: rec.handle}}
+	})
+	if r := b.CatchUpOne(ctx, "test.gone"); r.Status != Unavailable || !errors.Is(r.Err, errUnavailable) || r.Handled != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if _, ev := watermarkOf(t, db, "test.gone"); ev == nil || *ev != "gone" {
+		t.Errorf("the watermark moved: %v", ev)
 	}
 }
