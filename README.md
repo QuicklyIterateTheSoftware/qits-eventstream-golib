@@ -266,3 +266,4 @@ A service passes them as they are, with its durable listeners:
 
 Change `PactEventBody` or the read queries and the kit's expectation together:
 the consumer pacts fail until they agree.
+Release path verified 2026-12-16 (qits-3993).
