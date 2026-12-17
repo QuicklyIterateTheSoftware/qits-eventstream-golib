@@ -1,8 +1,9 @@
-// A test-only copy of qits-integrations-golib's pgtest/pgtest.go at
-// v0.20261204.174751, with qits-3324's node mirror rule (source,
-// mavenCentral, nodeMirror, credential): an embedded Postgres per test
-// package, so no test skips for a missing database. A copy, not an import, because the domain is
-// written only in go.mod's module line (AGENTS.md). Keep it equal to pgtest.
+// A test-only copy of qits-integrations-golib's pgtest/pgtest.go, as of
+// qits-4070 (Postgres listens on the DSN's 127.0.0.1 alone, and pgtest checks
+// the DSN reaches its own server): an embedded Postgres per test package, so
+// no test skips for a missing database. A copy, not an import, because the
+// domain is written only in go.mod's module line (AGENTS.md). Keep it equal to
+// pgtest.
 
 package eventstream
 
@@ -10,6 +11,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -30,6 +32,7 @@ import (
 	"time"
 
 	embeddedpostgres "github.com/fergusstrange/embedded-postgres"
+	"github.com/jackc/pgx/v5"
 )
 
 // Version is the Postgres the Java services' embedded Postgres uses
@@ -55,7 +58,10 @@ type server struct {
 
 // Run runs the package's tests and then stops its Postgres, if one was
 // started. Call it from TestMain: os.Exit(pgtest.Run(m)).
-func Run(m *testing.M) int {
+func Run(m *testing.M) int { return run(m) }
+
+// run is Run for anything that runs tests, so a test can run it.
+func run(m interface{ Run() int }) int {
 	mu.Lock()
 	inRun = true
 	mu.Unlock()
@@ -117,8 +123,8 @@ func start(logs io.Writer) (*server, error) {
 		}
 	}
 	var last error
-	for attempt := 0; attempt < 3; attempt++ {
-		port, err := freePort()
+	for attempt := 0; attempt < attempts; attempt++ {
+		port, err := pickPort()
 		if err != nil {
 			return nil, err
 		}
@@ -134,22 +140,81 @@ func start(logs io.Writer) (*server, error) {
 			DataPath(filepath.Join(dir, "data")).
 			BinariesPath(filepath.Join(dir, "binaries")).
 			BinaryRepositoryURL(noDownload).
+			StartParameters(map[string]string{
+				// The data is thrown away with the tests, so nothing waits
+				// for the disk: a package that makes hundreds of schemas
+				// runs in about half the time.
+				"fsync": "off", "synchronous_commit": "off", "full_page_writes": "off",
+				// Only the address of the DSN, and no unix socket. Another
+				// process can take the port between freePort and the start;
+				// with the default addresses Postgres then starts on ::1
+				// alone and the tests are refused on 127.0.0.1 (qits-4070).
+				// With one address, a taken port fails the start, and the
+				// next attempt takes a new port.
+				"listen_addresses": "127.0.0.1", "unix_socket_directories": "",
+			}).
 			StartTimeout(60 * time.Second).
 			Logger(logs))
-		if last = pg.Start(); last == nil {
-			return &server{
-				pg:  pg,
-				dsn: fmt.Sprintf("postgres://postgres:postgres@127.0.0.1:%d/postgres?sslmode=disable", port),
-				dir: dir,
-			}, nil
+		if last = pg.Start(); last != nil {
+			_ = os.RemoveAll(dir)
+			continue
 		}
-		_ = os.RemoveAll(dir)
+		s := &server{
+			pg:  pg,
+			dsn: fmt.Sprintf("postgres://postgres:postgres@127.0.0.1:%d/postgres?sslmode=disable", port),
+			dir: dir,
+		}
+		if last = s.reachable(); last == nil {
+			return s, nil
+		}
+		if err := s.stop(); err != nil {
+			last = fmt.Errorf("%w; %v", last, err)
+		}
 	}
 	return nil, last
 }
 
+// attempts is how many ports start tries.
+const attempts = 3
+
+// pickPort is freePort; a test replaces it to hand out a taken port.
+var pickPort = freePort
+
+// reachable connects with the DSN, as the tests will, and checks that the
+// server there is this one: its data directory is s.dir's.
+func (s *server) reachable() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, s.dsn)
+	if err != nil {
+		return fmt.Errorf("the started Postgres does not answer its DSN: %w", err)
+	}
+	defer conn.Close(ctx)
+	var dataDir string
+	if err := conn.QueryRow(ctx, "SHOW data_directory").Scan(&dataDir); err != nil {
+		return fmt.Errorf("the started Postgres does not answer its DSN: %w", err)
+	}
+	want, err := filepath.EvalSymlinks(filepath.Join(s.dir, "data"))
+	if err != nil {
+		return err
+	}
+	if got, err := filepath.EvalSymlinks(dataDir); err != nil || got != want {
+		return fmt.Errorf("the DSN reaches another Postgres, with data directory %s", dataDir)
+	}
+	return nil
+}
+
+// stop stops the server at once and removes its directory. The library's own
+// Stop is a fast shutdown, which writes a checkpoint first and gives up after
+// pg_ctl's 60 seconds: after a package that made and dropped hundreds of
+// schemas, on a busy CI slot, that failed packages whose tests had all passed
+// (qits-3424). The data is thrown away, so the checkpoint buys nothing.
 func (s *server) stop() error {
-	err := s.pg.Stop()
+	out, err := exec.Command(filepath.Join(s.dir, "binaries", "bin", "pg_ctl"), "stop", "-w", "-m", "immediate",
+		"-D", filepath.Join(s.dir, "data")).CombinedOutput()
+	if err != nil {
+		err = fmt.Errorf("stopping Postgres: %w: %s", err, bytes.TrimSpace(out))
+	}
 	if rmErr := os.RemoveAll(s.dir); err == nil {
 		err = rmErr
 	}
@@ -180,7 +245,13 @@ type artifact struct{ os, arch, version string }
 
 // thisPlatform names the jar for this machine, as the library would.
 func thisPlatform() (artifact, error) {
-	a := artifact{os: runtime.GOOS, arch: runtime.GOARCH, version: Version}
+	_, err := os.Stat("/etc/alpine-release")
+	return platform(runtime.GOOS, runtime.GOARCH, err == nil)
+}
+
+// platform names the jar for an os, an arch and a libc (alpine's musl or not).
+func platform(goos, goarch string, alpine bool) (artifact, error) {
+	a := artifact{os: goos, arch: goarch, version: Version}
 	switch {
 	case a.os == "linux" && a.arch == "amd64":
 	case a.os == "linux" && a.arch == "arm64", a.os == "darwin" && a.arch == "arm64":
@@ -189,7 +260,7 @@ func thisPlatform() (artifact, error) {
 	default:
 		return a, fmt.Errorf("no zonky Postgres binaries for %s/%s", a.os, a.arch)
 	}
-	if _, err := os.Stat("/etc/alpine-release"); err == nil && a.os == "linux" {
+	if alpine && a.os == "linux" {
 		a.arch += "-alpine"
 	}
 	return a, nil
