@@ -393,7 +393,10 @@ func source(a artifact) (*url.URL, http.Header, error) {
 //
 //   - https under qits.$QITS_DOMAIN: the platform. Only it gets the
 //     credential.
-//   - http://<IPv4>:<port>/artifacts/mirror/<path>, the IPv4 private,
+//   - https://<host>/..., e.g. https://registry.qits.<QITS_DOMAIN>/artifacts/maven/central:
+//     the platform cache. It receives the session's or netrc's Authorization header.
+//   - http://<IPv4>:<port>/artifacts/registry/<path> or
+//     http://<IPv4>:<port>/artifacts/mirror/<path>, the IPv4 private,
 //     loopback or link-local: the node mirror the
 //     runner routes a CI lease to (qits-3004, qits-3324). It gets no
 //     credential.
@@ -402,11 +405,11 @@ func source(a artifact) (*url.URL, http.Header, error) {
 func mavenCentral() (u *url.URL, platform bool, err error) {
 	domain := strings.TrimSpace(os.Getenv("QITS_DOMAIN"))
 	if domain == "" {
-		return nil, false, errors.New("QITS_DOMAIN is not set: the Postgres binaries come from Maven Central through qits-mirror")
+		return nil, false, errors.New("QITS_DOMAIN is not set: the Postgres binaries come from Maven Central through registry.qits")
 	}
 	raw := strings.TrimSpace(os.Getenv("QITS_MAVEN_CENTRAL_URL"))
 	if raw == "" {
-		raw = "https://mirror.qits." + domain + "/mirror/maven/central"
+		raw = "https://registry.qits." + domain + "/artifacts/maven/central"
 	}
 	u, err = url.Parse(strings.TrimRight(raw, "/"))
 	if err == nil && u.User == nil && u.Opaque == "" && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" {
@@ -418,11 +421,11 @@ func mavenCentral() (u *url.URL, platform bool, err error) {
 		}
 	}
 	return nil, false, errors.New("QITS_MAVEN_CENTRAL_URL must be an https address under qits.$QITS_DOMAIN " +
-		"or a node mirror address http://<IPv4>:<port>/artifacts/mirror/<path>")
+		"or a node mirror address http://<IPv4>:<port>/artifacts/registry/<path>")
 }
 
 // nodeMirror: http, a private, loopback or link-local IPv4 literal with a
-// port, and a clean path under /artifacts/mirror/.
+// port, and a clean path under /artifacts/registry/ or /artifacts/mirror/.
 func nodeMirror(u *url.URL) bool {
 	if u.Scheme != "http" || u.RawPath != "" {
 		return false
@@ -438,8 +441,12 @@ func nodeMirror(u *url.URL) bool {
 	if port, err := strconv.Atoi(u.Port()); err != nil || port < 1 || port > 65535 {
 		return false
 	}
-	rest, ok := strings.CutPrefix(u.Path, "/artifacts/mirror/")
-	return ok && rest != "" && path.Clean(u.Path) == u.Path
+	for _, prefix := range []string{"/artifacts/registry/", "/artifacts/mirror/"} {
+		if rest, ok := strings.CutPrefix(u.Path, prefix); ok && rest != "" {
+			return path.Clean(u.Path) == u.Path
+		}
+	}
+	return false
 }
 
 // credential is what go itself would send to target: GOAUTH's answer (go
