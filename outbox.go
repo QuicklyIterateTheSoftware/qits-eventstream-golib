@@ -16,6 +16,17 @@ const sweepBatch = 100
 // outboxCap is the longest pause between two attempts.
 const outboxCap = 5 * time.Minute
 
+// staleReportInterval is how often an unchanged count of stale transient
+// failures is said again (qits-4287, as qits-4282 in the Java library).
+const staleReportInterval = time.Hour
+
+// transientFailure matches a FAILED row whose last answer was a 5xx or a 429.
+// last_error is "<status> <first line of the body>" for every answered
+// attempt, or the bare status when the body was empty, so this is the
+// transient rule as a pattern. A 400 and a spent 4xx budget start with 4 and
+// never match. No column records why a row failed, and none is needed.
+const transientFailure = `status = 'FAILED' and last_error ~ '^(5[0-9][0-9]|429)( |$)'`
+
 // backoff is the pause after the given number of attempts: 1 s · 4^(n-1),
 // at most five minutes. The same schedule as the Java library.
 func backoff(attempts int) time.Duration {
@@ -55,6 +66,8 @@ func (b *Bus) settle(r *row, d delivery) bool {
 			return true
 		}
 	}
+	// unreachable and unavailable spend nothing: silence and a 5xx or 429 say
+	// nothing about the event, so neither ever gives a row up.
 	r.Status = "PENDING"
 	next := b.opts.now().Add(backoff(r.Attempts))
 	r.Next = &next
@@ -84,8 +97,12 @@ func (b *Bus) enqueue(ctx context.Context, id string, e envelope, occurredAt tim
 	return err
 }
 
-// due returns the PENDING rows whose next attempt is due, oldest event first.
+// due returns the PENDING rows whose next attempt is due, oldest event first,
+// after reviving the recent transient failures.
 func (b *Bus) due(ctx context.Context) ([]row, error) {
+	if err := b.revive(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := b.opts.DB.Query(ctx, `select id, name, occurred_at, payload, description, parent_id,
 	environment, publisher, origin_trace_id, on_behalf_of, attempts, refusals
 	from outbox_event where status = 'PENDING' and next_attempt_at <= $1
@@ -101,6 +118,62 @@ func (b *Bus) due(ctx context.Context) ([]row, error) {
 		r.Envelope.OccurredAt = instant(r.OccurredAt)
 		return r, err
 	})
+}
+
+// revive puts back to PENDING, due now and with the refusal budget whole,
+// every FAILED row given up on for a 5xx or a 429 within ReviveWindow: the
+// rows a build before qits-4287 abandoned for a bus that was up but sick. This
+// build never fails a row on such an answer, so a match is always a leftover
+// and the revival cannot loop. A 400 and a spent 4xx budget stay FAILED.
+//
+// When a row was failed is its updated_at: the write that set FAILED stamps
+// it, and nothing writes a FAILED row afterwards (the sweep never selects
+// one). An older row is not replayed: an event delivered hours late, a
+// DeploymentActive for a deployment redeployed since, misleads the consumers
+// that build state from it. It stays FAILED, untouched, and is counted in a
+// WARN; replaying one is a person's deliberate call, if at all.
+func (b *Bus) revive(ctx context.Context) error {
+	now := b.opts.now()
+	cutoff := now.Add(-b.opts.ReviveWindow)
+	tag, err := b.opts.DB.Exec(ctx, `update outbox_event set status = 'PENDING', refusals = 0,
+	next_attempt_at = $1, updated_at = $1 where `+transientFailure+` and updated_at >= $2`, now, cutoff)
+	if err != nil {
+		return fmt.Errorf("revive transient failures: %w", err)
+	}
+	if n := tag.RowsAffected(); n > 0 {
+		b.log.Info("requeued outbox events given up on for a 5xx or 429 answer; a sick qits-events is retried until it takes them",
+			"requeued", n, "window", b.opts.ReviveWindow)
+	}
+	var stale int64
+	if err := b.opts.DB.QueryRow(ctx, `select count(*) from outbox_event where `+transientFailure+
+		` and updated_at < $1`, cutoff).Scan(&stale); err != nil {
+		return fmt.Errorf("count stale transient failures: %w", err)
+	}
+	if b.staleWorthReporting(stale, now) {
+		b.log.Warn("FAILED outbox events were given up on for a 5xx or 429 answer longer ago than the revive window and are not replayed; replay one deliberately, if at all",
+			"stale", stale, "window", b.opts.ReviveWindow)
+	}
+	return nil
+}
+
+// staleWorthReporting says whether this sweep's count of stale transient
+// failures earns the WARN: when it differs from the last count seen (the first
+// sweep included), and otherwise once staleReportInterval has passed since the
+// last WARN. A zero is remembered but never said, so a row that turns stale
+// after the table was clean is said at once. Kept in memory: a restart says it
+// once more. Called under outboxLock. Measured in the Java library on
+// 2026-12-20: said every sweep, one stale row was a WARN every ten seconds.
+func (b *Bus) staleWorthReporting(stale int64, now time.Time) bool {
+	changed := stale != b.stale.count
+	b.stale.count = stale
+	if stale <= 0 {
+		return false
+	}
+	if !changed && !b.stale.said.IsZero() && now.Before(b.stale.said.Add(staleReportInterval)) {
+		return false
+	}
+	b.stale.said = now
+	return true
 }
 
 // attempted records one more attempt on a row that is still owed.
@@ -125,8 +198,8 @@ func (b *Bus) SweepOutbox(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("eventstream: read the outbox: %w", err)
 	}
-	tried, silent := 0, 0
-	var silence string
+	tried, silent, sick := 0, 0, 0
+	var silence, sickness string
 	for _, r := range due {
 		if ctx.Err() != nil {
 			break
@@ -152,14 +225,25 @@ func (b *Bus) SweepOutbox(ctx context.Context) (int, error) {
 		if err := b.attempted(ctx, r, d); err != nil {
 			return tried, fmt.Errorf("eventstream: update outbox row: %w", err)
 		}
-		if d.outcome == unreachable {
+		switch d.outcome {
+		case unreachable:
 			silent++
 			silence = d.detail
+		case unavailable:
+			sick++
+			sickness = d.detail
 		}
 	}
 	if silent > 0 {
 		b.log.Warn("qits-events is unreachable; the events stay in the outbox and are retried",
 			"unanswered", silent, "tried", tried, "detail", silence)
+	}
+	if sick > 0 {
+		// Its own line: a 5xx or 429 no longer gives anything up, so this is the
+		// only notice that qits-events is up but failing. The bus answered, so
+		// the next step is to look at it, not at the network.
+		b.log.Warn("qits-events is answering but failing; the events answered 5xx or 429 stay in the outbox and are retried",
+			"failing", sick, "tried", tried, "detail", sickness)
 	}
 	return tried, nil
 }

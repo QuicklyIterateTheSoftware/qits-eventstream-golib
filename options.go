@@ -106,8 +106,18 @@ type Options struct {
 	PublishTimeout time.Duration
 
 	// MaxAttempts is the refusal budget, the inline attempt included. Only an
-	// attempt that got an HTTP answer spends it. Default 5.
+	// attempt answered with a 4xx other than 400 spends it: silence, a 5xx and
+	// a 429 never do. Default 5.
 	MaxAttempts int
+
+	// ReviveWindow is how recently a FAILED row must have been given up on for
+	// a 5xx or a 429 for the sweep to requeue it, measured from when it was
+	// marked FAILED. This build never fails a row on such an answer, so it only
+	// decides which leftovers of an older build are replayed; older ones stay
+	// FAILED and are counted in a WARN, since an event delivered hours late
+	// misleads its consumers. Default 1 h, as the Java library's
+	// qits.eventstream.revive-window.
+	ReviveWindow time.Duration
 
 	// SweepInterval is how often the outbox is swept. Default 10 s.
 	SweepInterval time.Duration
@@ -163,6 +173,7 @@ func (o *Options) defaults() error {
 	setDuration(&o.CatchupInterval, 5*time.Second)
 	setDuration(&o.StallBudget, 5*time.Minute)
 	setDuration(&o.PruneHorizon, 24*time.Hour)
+	setDuration(&o.ReviveWindow, time.Hour)
 	if o.MaxAttempts <= 0 {
 		o.MaxAttempts = 5
 	}

@@ -31,9 +31,20 @@ type outcome int
 const (
 	delivered   outcome = iota // 200 or 201: in the log
 	rejected                   // 400: the id is in the log with other content
-	refused                    // any other status: something answered no
+	refused                    // any other status, in practice a 4xx: something answered no to this request
+	unavailable                // a 5xx or a 429: the bus answered, but cannot take an event now
 	unreachable                // no answer at all
 )
+
+// transient tells "not now" from "not this": any 5xx, and 429. Such an answer
+// is evidence about qits-events and nothing about the event, so the outbox
+// retries it like silence and never spends the refusal budget on it
+// (qits-4287, as qits-4282 in qits-eventstream-javalib). The same rule decides
+// which FAILED rows the outbox revives, there written as a last_error pattern
+// (transientFailure).
+func transient(status int) bool {
+	return status >= 500 || status == http.StatusTooManyRequests
+}
 
 type delivery struct {
 	outcome outcome
@@ -116,6 +127,9 @@ func (c *client) putOnce(ctx context.Context, target string, body []byte) (deliv
 	detail := fmt.Sprintf("%d %s", res.StatusCode, firstLine(res.Body))
 	switchover := res.Header.Get("Retry-After") != "" &&
 		(res.StatusCode == http.StatusBadGateway || res.StatusCode == http.StatusServiceUnavailable || res.StatusCode == http.StatusGatewayTimeout)
+	if transient(res.StatusCode) {
+		return delivery{unavailable, strings.TrimSpace(detail)}, switchover
+	}
 	return delivery{refused, strings.TrimSpace(detail)}, switchover
 }
 

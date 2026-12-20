@@ -16,9 +16,15 @@ of qits-integrations-golib's `pgtest/pgtest.go`; keep it equal when that changes
 ## Rules
 
 - **Announcements are never lost.** A publish that did not land goes to the
-  outbox; an unanswered attempt never spends the refusal budget; `Publish`
-  returns an error only when the event is not owed. Never add a path that drops
-  an event silently.
+  outbox; an unanswered attempt, a 5xx and a 429 never spend the refusal budget
+  (only a 4xx other than the terminal 400 does); `Publish` returns an error
+  only when the event is not owed. Never add a path that drops an event
+  silently.
+- **Revival is bounded.** The sweep requeues `FAILED` rows given up on for a
+  5xx or 429 only within `ReviveWindow` (from `updated_at`); older ones stay
+  `FAILED` and are counted in a throttled WARN, never replayed by the library.
+  Never widen it to all ages: a stale event delivered late misleads consumers.
+  A 400 is never requeued.
 - **The domain is written once**, in the `go.mod` module line.
   `modulepath_test.go` fails on any other occurrence, docs included.
 - **No qits-integrations-golib import** until Go modules can be fetched

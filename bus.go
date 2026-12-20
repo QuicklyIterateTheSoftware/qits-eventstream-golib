@@ -15,7 +15,15 @@ type Bus struct {
 	log    logger
 
 	outboxLock sync.Mutex
+	stale      staleReport // under outboxLock
 	catchup    catchupState
+}
+
+// staleReport is the last count of stale transient failures the outbox saw,
+// and when it last said one (staleWorthReporting).
+type staleReport struct {
+	count int64
+	said  time.Time
 }
 
 type logger struct{ *slog.Logger }
@@ -40,8 +48,9 @@ func New(opts Options) (*Bus, error) {
 //
 // It tries the idempotent PUT /events/api/events/{id} at once. When that does
 // not land within PublishTimeout, the event goes to the outbox, and the
-// sweeper owns its delivery from then on: it retries an unanswered attempt
-// forever and gives up only after MaxAttempts refusals, or at once on a 400.
+// sweeper owns its delivery from then on: it retries an unanswered attempt,
+// and a 5xx or a 429, forever and gives up only after MaxAttempts refusals (a
+// 4xx other than 400), or at once on a 400.
 //
 // A nil error means the event is delivered or owed by the outbox. An error
 // means it is neither: the event could not be built (no name, a bad id, a

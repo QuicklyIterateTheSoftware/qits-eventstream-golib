@@ -83,7 +83,8 @@ func TestUnansweredPublishGoesToTheOutboxAndTheSweeperDeliversIt(t *testing.T) {
 	}
 }
 
-// Refusals spend the budget; silence does not; a 400 gives up at once.
+// Refusals (a 4xx other than 400) spend the budget; silence does not; a 400
+// gives up at once. A 5xx or a 429 is outbox_transient_test.go.
 func TestOutboxFailureClasses(t *testing.T) {
 	db := testDB(t)
 	c := newClock()
@@ -91,7 +92,7 @@ func TestOutboxFailureClasses(t *testing.T) {
 
 	t.Run("refused five times gives up", func(t *testing.T) {
 		f := newFakeEvents(t)
-		f.status = func(int) int { return http.StatusInternalServerError }
+		f.status = func(int) int { return http.StatusNotFound }
 		b := newTestBus(t, f, db, c, nil)
 		id, err := b.Publish(ctx, Event{Name: "X"})
 		if err != nil {
@@ -237,7 +238,7 @@ func TestSweepFailuresKeepTheEventOwed(t *testing.T) {
 		if n, err := b.SweepOutbox(sctx); n != 1 || err != nil {
 			t.Fatalf("%d %v", n, err)
 		}
-		if r, _ := readRow(t, db, id); r.Status != "PENDING" || r.Attempts != 1 || r.Refusals != 1 {
+		if r, _ := readRow(t, db, id); r.Status != "PENDING" || r.Attempts != 1 || r.Refusals != 0 {
 			t.Errorf("row %+v: the cancelled attempt was counted", r)
 		}
 	})

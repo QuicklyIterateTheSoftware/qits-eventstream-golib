@@ -88,7 +88,8 @@ goes to the events address and nowhere else. A `TokenSource` with an
 | `NamePrefix` | `QITS_EVENTSTREAM_NAME_PREFIX`, else none (see [Name prefix](#name-prefix)) |
 | `Disabled` | `QITS_EVENTSTREAM_ENABLED=false` |
 | `PublishTimeout` | 5 s, the inline attempt with its retries |
-| `MaxAttempts` | 5 refusals, the inline attempt included |
+| `MaxAttempts` | 5 refusals (4xx other than 400), the inline attempt included |
+| `ReviveWindow` | 1 h: how recently a row given up on for a 5xx or 429 must have failed to be requeued (see below) |
 | `SweepInterval` | 10 s |
 | `CatchupInterval` | 5 s (the Java library: 30 s; see "Not yet") |
 | `StallBudget` | 5 min |
@@ -110,8 +111,22 @@ sweeper owns it:
 | --- | --- | --- |
 | 200 / 201 | in the log | no row (or the row is deleted) |
 | 400 | the id is in the log with other content | `FAILED` at once, WARN |
-| other status | something answered no | retry; spends one of `MaxAttempts` |
+| 5xx, 429 | qits-events is up but cannot take it now | retry forever, 1 s · 4ⁿ up to 5 min; spends nothing; one WARN per sweep |
+| other status (a 4xx) | something answered no to this request | retry; spends one of `MaxAttempts` |
 | none | qits-events is unreachable | retry forever, 1 s · 4ⁿ up to 5 min |
+
+A 5xx or 429 used to spend `MaxAttempts` like any refusal, so a bus that was
+merely sick for a few minutes lost events for good (qits-4287, as qits-4282 in
+the Java library). Each sweep first requeues — `PENDING`, due now, refusals
+reset — every `FAILED` row whose `last_error` is a 5xx or 429 and that was
+given up on within `ReviveWindow`, measured from its `updated_at` (the write
+that failed it stamps it; nothing writes a `FAILED` row afterwards). This build
+never fails a row on such an answer, so only rows an older build abandoned
+match. Older ones are **not** replayed: an event delivered hours late (a
+`DeploymentActive` for a deployment redeployed since) misleads its consumers.
+They stay `FAILED`, untouched, and a WARN counts them, said when the count
+changes and at most hourly otherwise; replaying one is a person's deliberate
+call, if at all. A 400 and a spent 4xx budget stay `FAILED` at any age.
 
 `Publish` returns an error only when the event is not owed by the library: it
 could not be built (no name, a malformed id, a payload encoding/json cannot

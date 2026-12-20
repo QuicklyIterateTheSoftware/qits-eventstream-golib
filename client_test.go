@@ -197,7 +197,7 @@ func TestPutStopsWaitingWhenCancelled(t *testing.T) {
 		Client: &http.Client{Transport: cancelAfter{cancel}}})
 	start := time.Now()
 	d := c.put(ctx, "00000000-0000-4000-8000-000000000001", []byte("{}"))
-	if d.outcome != refused || !strings.HasPrefix(d.detail, "503") {
+	if d.outcome != unavailable || !strings.HasPrefix(d.detail, "503") {
 		t.Errorf("delivery %+v", d)
 	}
 	if puts.Load() != 1 {
