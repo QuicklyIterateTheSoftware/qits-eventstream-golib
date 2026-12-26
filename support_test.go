@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -284,6 +285,14 @@ func TestMain(m *testing.M) { os.Exit(Run(m)) }
 // testDB returns a pool on a fresh schema with Migrations applied.
 func testDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
+	pool := emptyDB(t)
+	migrate(t, pool, 0, math.MaxInt)
+	return pool
+}
+
+// emptyDB returns a pool on a fresh, empty schema.
+func emptyDB(t *testing.T) *pgxpool.Pool {
+	t.Helper()
 	raw := DSN(t)
 	ctx := context.Background()
 	admin, err := pgxpool.New(ctx, raw)
@@ -307,7 +316,12 @@ func testDB(t *testing.T) *pgxpool.Pool {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	return pool
+}
 
+// migrate applies the Migrations with after < version <= upTo, in order.
+func migrate(t *testing.T, pool *pgxpool.Pool, after, upTo int) {
+	t.Helper()
 	entries, err := fs.ReadDir(Migrations, ".")
 	if err != nil {
 		t.Fatal(err)
@@ -319,12 +333,14 @@ func testDB(t *testing.T) *pgxpool.Pool {
 	}
 	sort.Slice(entries, func(i, j int) bool { return version(entries[i].Name()) < version(entries[j].Name()) })
 	for _, e := range entries {
+		if v := version(e.Name()); v <= after || v > upTo {
+			continue
+		}
 		sql, _ := fs.ReadFile(Migrations, e.Name())
-		if _, err := pool.Exec(ctx, string(sql)); err != nil {
+		if _, err := pool.Exec(context.Background(), string(sql)); err != nil {
 			t.Fatalf("%s: %v", e.Name(), err)
 		}
 	}
-	return pool
 }
 
 // newTestBus builds a Bus against f with the test clock and no log output.

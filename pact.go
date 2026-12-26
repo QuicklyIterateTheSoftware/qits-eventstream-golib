@@ -16,7 +16,7 @@ var ErrRejected = errors.New("eventstream: qits-events refused the id: it holds 
 // PactEventBody is the envelope PactPublish sends, byte for byte.
 // qits-integrations-golib's contracts.EventsPact expects exactly these bytes,
 // so the consumer pact records what this library really sends.
-const PactEventBody = `{"description":null,"environment":null,"name":"DeploymentActive","occurredAt":"2026-01-01T00:00:00Z","onBehalfOf":null,"originTraceId":null,"parentId":null,"payload":"{\"application\":\"qits-eventstream-pact\"}","publisher":"qits-eventstream-golib"}`
+const PactEventBody = `{"description":null,"environment":null,"keep":"forever","name":"DeploymentActive","occurredAt":"2026-01-01T00:00:00Z","onBehalfOf":null,"originTraceId":null,"parentId":null,"payload":"{\"application\":\"qits-eventstream-pact\"}","publisher":"qits-eventstream-golib"}`
 
 // PactPublish sends one fixed event with id to qits-events at eventsURL
 // through client, as Publish's first attempt does (the same envelope code and
@@ -29,6 +29,7 @@ func PactPublish(ctx context.Context, client *http.Client, eventsURL, id string)
 		return err
 	}
 	env := envelope{
+		Keep:       ptr(KeepForever.String()),
 		Name:       "DeploymentActive",
 		OccurredAt: instant(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
 		Payload:    &payload,

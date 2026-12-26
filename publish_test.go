@@ -39,7 +39,7 @@ func TestPublishReachesQitsEvents(t *testing.T) {
 	if put.auth != "Bearer test-token" || put.contentType != "application/json" {
 		t.Errorf("headers: auth %q, content type %q", put.auth, put.contentType)
 	}
-	want := `{"description":null,"environment":"dev","name":"BuildSuccessful",` +
+	want := `{"description":null,"environment":"dev","keep":null,"name":"BuildSuccessful",` +
 		`"occurredAt":"2026-07-31T12:46:03.123456Z","onBehalfOf":null,"originTraceId":null,` +
 		`"parentId":"6c3f2b1a-0000-4000-8000-000000000001",` +
 		`"payload":"{\"repoId\":\"<repo>\",\"runId\":\"r1\"}","publisher":"qits-test-service"}`

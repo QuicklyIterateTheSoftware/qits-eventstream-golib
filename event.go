@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -32,6 +33,52 @@ type Event struct {
 	// the context (Options.Causation) is used; outside any cause the event is
 	// a root.
 	ParentID string
+	// Keep is how long qits-events keeps the event after it stored it:
+	// KeepForever or KeepDays(n). The publisher decides, and gives all events
+	// of one name the same time. An event that a consumer replays from the
+	// epoch (Listener.ReplayFromEpoch) must be kept for good. A wait reads up
+	// to 7 days back, hence the floor of MinKeepDays. The zero value declares
+	// nothing: it is sent as null, with one WARN per name.
+	Keep Keep
+}
+
+// MinKeepDays is the shortest time, in days, that an event may be kept for.
+const MinKeepDays = 8
+
+// Keep is how long qits-events keeps an event. The zero value is "not
+// declared". Values compare with ==.
+type Keep struct {
+	forever bool
+	inDays  bool // tells KeepDays(0) from the zero value
+	days    int
+}
+
+// KeepForever keeps the event for good.
+var KeepForever = Keep{forever: true}
+
+// KeepDays keeps the event for n days. Publish refuses an n below MinKeepDays.
+func KeepDays(n int) Keep { return Keep{inDays: true, days: n} }
+
+// Declared reports whether k states a time, also one Publish refuses.
+func (k Keep) Declared() bool { return k != Keep{} }
+
+// String is the wire form: "forever", "10d", or "" when not declared.
+func (k Keep) String() string {
+	switch {
+	case k.forever:
+		return "forever"
+	case k.inDays:
+		return strconv.Itoa(k.days) + "d"
+	}
+	return ""
+}
+
+// check refuses a declared time below the floor.
+func (k Keep) check() error {
+	if k.inDays && k.days < MinKeepDays {
+		return fmt.Errorf("keep %s is below the minimum of %dd", k, MinKeepDays)
+	}
+	return nil
 }
 
 // Frame is one event as qits-events stores and returns it.
@@ -67,6 +114,7 @@ func (f Frame) Decode(v any) error {
 type envelope struct {
 	Description   *string `json:"description"`
 	Environment   *string `json:"environment"`
+	Keep          *string `json:"keep"`
 	Name          string  `json:"name"`
 	OccurredAt    string  `json:"occurredAt"`
 	OnBehalfOf    *string `json:"onBehalfOf"`

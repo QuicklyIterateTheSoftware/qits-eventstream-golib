@@ -10,7 +10,8 @@ It is one package, `eventstream`, at the module root:
 | | |
 | --- | --- |
 | `Bus` | `New(Options)`, `Publish`, `Run`, `Ready`, `CatchUp`, `CatchUpOne`, `SweepOutbox`. |
-| `Event` | what a publisher states: name, payload, optional id, time, description, parent. |
+| `Event` | what a publisher states: name, payload, keep, optional id, time, description, parent. |
+| `Keep` | how long qits-events keeps an event: `KeepForever` or `KeepDays(n)`, n at least `MinKeepDays` (8). |
 | `Frame` | an event as the log returns it. `Decode(&v)` reads the payload into your own struct. |
 | `Listener` | a durable listener: consumer id, names, optional `Selects`, `Handle`. |
 | `Migrations` | the schema, as `V<NNNN>__<description>.sql` files, versions zero-padded to four digits (`fs.FS`). |
@@ -63,7 +64,8 @@ go bus.Run(ctx)                                                // outbox sweeper
 
 probes.AddReadiness("eventstream-catchup", bus.Ready)
 
-id, err := bus.Publish(ctx, eventstream.Event{Name: "RepositoryCreated", Payload: created})
+id, err := bus.Publish(ctx, eventstream.Event{Name: "RepositoryCreated", Payload: created,
+	Keep: eventstream.KeepDays(30)})
 ```
 
 This sample was compiled against qits-integrations-golib at external/qits-3125.
@@ -129,17 +131,33 @@ changes and at most hourly otherwise; replaying one is a person's deliberate
 call, if at all. A 400 and a spent 4xx budget stay `FAILED` at any age.
 
 `Publish` returns an error only when the event is not owed by the library: it
-could not be built (no name, a malformed id, a payload encoding/json cannot
-write) or the outbox could not store it. A cancelled `ctx` does not cut the
+could not be built (no name, a malformed id, a `Keep` below 8 days, a payload
+encoding/json cannot write) or the outbox could not store it. A cancelled `ctx` does not cut the
 publish short.
 
-The envelope is the Java library's, field for field: `description`,
-`environment`, `name`, `occurredAt`, `onBehalfOf`, `originTraceId`, `parentId`,
+The envelope is the Java library's plus `keep`: `description`, `environment`,
+`keep`, `name`, `occurredAt`, `onBehalfOf`, `originTraceId`, `parentId`,
 `payload`, `publisher`, keys sorted, nulls written. `payload` is a canonical
 JSON string: keys sorted, no insignificant space, null object members left out,
 no HTML escaping. `occurredAt` is kept to microseconds and written as Java's
 `Instant` writes it, so a retry from the outbox sends the same bytes as the
 inline attempt. The parent is `Event.ParentID`, else `Options.Causation(ctx)`.
+
+### How long an event is kept
+
+`Event.Keep` says how long qits-events keeps the event after it stored it. The
+publisher decides, and gives all events of one name the same time.
+
+- `KeepForever` is sent as `"forever"`: for every event that a consumer replays
+  from the epoch (`ReplayFromEpoch`).
+- `KeepDays(n)` is sent as `"10d"`. A wait reads up to 7 days back, so n is at
+  least 8; a lower one makes `Publish` return an error, on a disabled bus too,
+  so a service's tests catch it.
+- Without one, `"keep":null` is sent and the bus logs one WARN per event name. A
+  later version refuses an event without it (qits-5391).
+
+The outbox stores it (`outbox_event.keep`), so a retry sends the same. A row
+stored before that column existed is sent with null.
 
 ## Name prefix
 
@@ -218,8 +236,9 @@ The Java check is UP during a boot grace; this one is DOWN until caught up
 
 ## Schema
 
-`Migrations` holds this library's own schema, `V0001__eventstream.sql`: three
-tables, `outbox_event`, `consumed_event` and `consumer_watermark`. A Go service
+`Migrations` holds this library's own schema: `V0001__eventstream.sql` makes
+three tables, `outbox_event`, `consumed_event` and `consumer_watermark`, and
+`V0002__outbox_keep.sql` adds the nullable `outbox_event.keep`. A Go service
 starts with a fresh eventstream database; it never takes over a database the
 Java library migrated (owner ruling). Apply it with qits-integrations-golib's
 migrator, as in the sample above. Never edit an applied V file: add the next

@@ -90,10 +90,10 @@ func (b *Bus) enqueue(ctx context.Context, id string, e envelope, occurredAt tim
 	now := b.opts.now()
 	_, err := b.opts.DB.Exec(ctx, `insert into outbox_event
 	(id, name, occurred_at, payload, description, parent_id, status, attempts, refusals,
-	 next_attempt_at, last_error, created_at, updated_at, environment, publisher, origin_trace_id, on_behalf_of)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14, $15, $16)`,
+	 next_attempt_at, last_error, created_at, updated_at, environment, publisher, origin_trace_id, on_behalf_of, keep)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14, $15, $16, $17)`,
 		r.ID, e.Name, occurredAt, e.Payload, e.Description, e.ParentID, r.Status, r.Attempts, r.Refusals,
-		r.Next, r.LastError, now, e.Environment, e.Publisher, e.OriginTraceID, e.OnBehalfOf)
+		r.Next, r.LastError, now, e.Environment, e.Publisher, e.OriginTraceID, e.OnBehalfOf, e.Keep)
 	return err
 }
 
@@ -104,7 +104,7 @@ func (b *Bus) due(ctx context.Context) ([]row, error) {
 		return nil, err
 	}
 	rows, err := b.opts.DB.Query(ctx, `select id, name, occurred_at, payload, description, parent_id,
-	environment, publisher, origin_trace_id, on_behalf_of, attempts, refusals
+	environment, publisher, origin_trace_id, on_behalf_of, keep, attempts, refusals
 	from outbox_event where status = 'PENDING' and next_attempt_at <= $1
 	order by occurred_at, id limit $2`, b.opts.now(), sweepBatch)
 	if err != nil {
@@ -114,7 +114,7 @@ func (b *Bus) due(ctx context.Context) ([]row, error) {
 		var r row
 		err := cr.Scan(&r.ID, &r.Envelope.Name, &r.OccurredAt, &r.Envelope.Payload, &r.Envelope.Description,
 			&r.Envelope.ParentID, &r.Envelope.Environment, &r.Envelope.Publisher,
-			&r.Envelope.OriginTraceID, &r.Envelope.OnBehalfOf, &r.Attempts, &r.Refusals)
+			&r.Envelope.OriginTraceID, &r.Envelope.OnBehalfOf, &r.Envelope.Keep, &r.Attempts, &r.Refusals)
 		r.Envelope.OccurredAt = instant(r.OccurredAt)
 		return r, err
 	})
