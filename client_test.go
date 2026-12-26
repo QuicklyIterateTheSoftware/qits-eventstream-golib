@@ -25,7 +25,7 @@ func TestTokenFailureNeverSpendsTheBudget(t *testing.T) {
 	b := newTestBus(t, f, db, c, func(o *Options) { o.Tokens = src })
 	ctx := context.Background()
 
-	id, err := b.Publish(ctx, Event{Name: "X"})
+	id, err := b.Publish(ctx, Event{Name: "X", Keep: KeepDays(30)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestEmptyTokenIsNotSent(t *testing.T) {
 		o.Tokens = &tokens{}
 		o.Listeners = []Listener{{ConsumerID: "x", Names: []string{"A"}, Handle: (&recorder{}).handle}}
 	})
-	id, err := b.Publish(context.Background(), Event{Name: "X"})
+	id, err := b.Publish(context.Background(), Event{Name: "X", Keep: KeepDays(30)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestRefusedBearer(t *testing.T) {
 	ctx := context.Background()
 	const warn = "refused the service's bearer"
 
-	id, err := b.Publish(ctx, Event{Name: "X"})
+	id, err := b.Publish(ctx, Event{Name: "X", Keep: KeepDays(30)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestPublishRidesOutASwitchover(t *testing.T) {
 	}))
 	defer retryAfter.Close()
 	b := newTestBus(t, f, failingDB{}, nil, func(o *Options) { o.EventsURL = retryAfter.URL })
-	if _, err := b.Publish(context.Background(), Event{Name: "X"}); err != nil {
+	if _, err := b.Publish(context.Background(), Event{Name: "X", Keep: KeepDays(30)}); err != nil {
 		t.Fatalf("a switchover lost the event: %v", err)
 	}
 	if f.putCount() != 2 {
@@ -163,7 +163,7 @@ func TestPublishRidesOutASwitchover(t *testing.T) {
 	f2 := newFakeEvents(t)
 	f2.status = func(int) int { return http.StatusServiceUnavailable }
 	b2 := newTestBus(t, f2, failingDB{}, nil, nil)
-	if _, err := b2.Publish(context.Background(), Event{Name: "X"}); !errors.Is(err, errNotStored) {
+	if _, err := b2.Publish(context.Background(), Event{Name: "X", Keep: KeepDays(30)}); !errors.Is(err, errNotStored) {
 		t.Fatalf("got %v; the outbox in this test cannot store", err)
 	}
 	if f2.putCount() != 1 {

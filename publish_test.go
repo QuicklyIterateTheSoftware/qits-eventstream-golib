@@ -24,7 +24,7 @@ func TestPublishReachesQitsEvents(t *testing.T) {
 
 	ctx := WithCause(context.Background(), "6c3f2b1a-0000-4000-8000-000000000001")
 	at := time.Date(2026, 7, 31, 12, 46, 3, 123456789, time.UTC)
-	id, err := b.Publish(ctx, Event{Name: "BuildSuccessful", OccurredAt: at,
+	id, err := b.Publish(ctx, Event{Name: "BuildSuccessful", OccurredAt: at, Keep: KeepDays(30),
 		Payload: buildSuccessful{RunID: "r1", RepoID: "<repo>"}})
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +39,7 @@ func TestPublishReachesQitsEvents(t *testing.T) {
 	if put.auth != "Bearer test-token" || put.contentType != "application/json" {
 		t.Errorf("headers: auth %q, content type %q", put.auth, put.contentType)
 	}
-	want := `{"description":null,"environment":"dev","keep":null,"name":"BuildSuccessful",` +
+	want := `{"description":null,"environment":"dev","keep":"30d","name":"BuildSuccessful",` +
 		`"occurredAt":"2026-07-31T12:46:03.123456Z","onBehalfOf":null,"originTraceId":null,` +
 		`"parentId":"6c3f2b1a-0000-4000-8000-000000000001",` +
 		`"payload":"{\"repoId\":\"<repo>\",\"runId\":\"r1\"}","publisher":"qits-test-service"}`
@@ -55,7 +55,7 @@ func TestPublishExplicitParentAndChainHooks(t *testing.T) {
 		o.OriginTraceID = func(context.Context) string { return "4bf92f3577b34da6a3ce929d0e0e4736" }
 	})
 	ctx := WithCause(context.Background(), "6c3f2b1a-0000-4000-8000-000000000001")
-	if _, err := b.Publish(ctx, Event{ID: "00000000-0000-4000-8000-00000000000A", Name: "X",
+	if _, err := b.Publish(ctx, Event{ID: "00000000-0000-4000-8000-00000000000A", Name: "X", Keep: KeepDays(30),
 		ParentID: "6c3f2b1a-0000-4000-8000-000000000002", Description: "d"}); err != nil {
 		t.Fatal(err)
 	}
@@ -75,13 +75,13 @@ func TestPublishRefusesWhatCannotBeBuilt(t *testing.T) {
 	f := newFakeEvents(t)
 	b := newTestBus(t, f, failingDB{}, nil, nil)
 	ctx := context.Background()
-	if _, err := b.Publish(ctx, Event{}); err == nil {
+	if _, err := b.Publish(ctx, Event{Keep: KeepForever}); err == nil {
 		t.Error("an event without a name was accepted")
 	}
-	if _, err := b.Publish(ctx, Event{Name: "X", ID: "nope"}); err == nil {
+	if _, err := b.Publish(ctx, Event{Name: "X", ID: "nope", Keep: KeepForever}); err == nil {
 		t.Error("a malformed id was accepted")
 	}
-	if _, err := b.Publish(ctx, Event{Name: "X", Payload: make(chan int)}); err == nil {
+	if _, err := b.Publish(ctx, Event{Name: "X", Payload: make(chan int), Keep: KeepForever}); err == nil {
 		t.Error("a payload encoding/json cannot write was accepted")
 	}
 	if f.putCount() != 0 {
@@ -93,7 +93,7 @@ func TestPublishNotStoredIsAnError(t *testing.T) {
 	f := newFakeEvents(t)
 	f.status = func(int) int { return http.StatusInternalServerError }
 	b := newTestBus(t, f, failingDB{}, nil, nil)
-	if _, err := b.Publish(context.Background(), Event{Name: "X"}); !errors.Is(err, errNotStored) {
+	if _, err := b.Publish(context.Background(), Event{Name: "X", Keep: KeepDays(30)}); !errors.Is(err, errNotStored) {
 		t.Fatalf("got %v, want errNotStored", err)
 	}
 }
@@ -101,7 +101,7 @@ func TestPublishNotStoredIsAnError(t *testing.T) {
 func TestDisabledSendsNothing(t *testing.T) {
 	f := newFakeEvents(t)
 	b := newTestBus(t, f, nil, nil, func(o *Options) { o.Disabled = true; o.Tokens = nil })
-	if _, err := b.Publish(context.Background(), Event{Name: "X"}); err != nil {
+	if _, err := b.Publish(context.Background(), Event{Name: "X", Keep: KeepDays(30)}); err != nil {
 		t.Fatal(err)
 	}
 	if f.putCount() != 0 {
@@ -122,7 +122,7 @@ func TestBearerNeverFollowsARedirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = b.Publish(context.Background(), Event{Name: "X"})
+	_, _ = b.Publish(context.Background(), Event{Name: "X", Keep: KeepDays(30)})
 	if elsewhere.Load() != 0 {
 		t.Error("a request followed the redirect to another address")
 	}
@@ -259,7 +259,7 @@ func TestPublishRefusesAPayloadNestedTooDeep(t *testing.T) {
 	}
 	f := newFakeEvents(t)
 	b := newTestBus(t, f, failingDB{}, nil, nil)
-	if _, err := b.Publish(context.Background(), Event{Name: "X", Payload: v}); err == nil ||
+	if _, err := b.Publish(context.Background(), Event{Name: "X", Payload: v, Keep: KeepForever}); err == nil ||
 		!strings.Contains(err.Error(), "payload of X") {
 		t.Fatalf("got %v", err)
 	}

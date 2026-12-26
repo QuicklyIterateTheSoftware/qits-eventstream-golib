@@ -112,7 +112,7 @@ sweeper owns it:
 | Answer | Meaning | Outbox |
 | --- | --- | --- |
 | 200 / 201 | in the log | no row (or the row is deleted) |
-| 400 | the id is in the log with other content | `FAILED` at once, WARN |
+| 400 | the id is in the log with other content, or the event has no valid `keep` | `FAILED` at once, WARN |
 | 5xx, 429 | qits-events is up but cannot take it now | retry forever, 1 s · 4ⁿ up to 5 min; spends nothing; one WARN per sweep |
 | other status (a 4xx) | something answered no to this request | retry; spends one of `MaxAttempts` |
 | none | qits-events is unreachable | retry forever, 1 s · 4ⁿ up to 5 min |
@@ -131,9 +131,9 @@ changes and at most hourly otherwise; replaying one is a person's deliberate
 call, if at all. A 400 and a spent 4xx budget stay `FAILED` at any age.
 
 `Publish` returns an error only when the event is not owed by the library: it
-could not be built (no name, a malformed id, a `Keep` below 8 days, a payload
-encoding/json cannot write) or the outbox could not store it. A cancelled `ctx` does not cut the
-publish short.
+could not be built (no name, a malformed id, no `Keep` or one below 8 days, a
+payload encoding/json cannot write) or the outbox could not store it. A
+cancelled `ctx` does not cut the publish short.
 
 The envelope is the Java library's plus `keep`: `description`, `environment`,
 `keep`, `name`, `occurredAt`, `onBehalfOf`, `originTraceId`, `parentId`,
@@ -151,13 +151,17 @@ publisher decides, and gives all events of one name the same time.
 - `KeepForever` is sent as `"forever"`: for every event that a consumer replays
   from the epoch (`ReplayFromEpoch`).
 - `KeepDays(n)` is sent as `"10d"`. A wait reads up to 7 days back, so n is at
-  least 8; a lower one makes `Publish` return an error, on a disabled bus too,
-  so a service's tests catch it.
-- Without one, `"keep":null` is sent and the bus logs one WARN per event name. A
-  later version refuses an event without it (qits-5391).
+  least 8.
+
+It is required. Without one, or with one below 8 days, `Publish` returns an
+error before anything is sent or stored, on a disabled bus too, so a service's
+tests catch it.
 
 The outbox stores it (`outbox_event.keep`), so a retry sends the same. A row
-stored before that column existed is sent with null.
+that an older version stored without one is still sent as it is, with
+`"keep":null`. qits-events refuses that with 400 (qits-5391), so the row ends as
+`FAILED` and its event is lost: let the outbox drain before qits-events
+requires `keep`.
 
 ## Name prefix
 

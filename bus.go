@@ -17,7 +17,6 @@ type Bus struct {
 	outboxLock sync.Mutex
 	stale      staleReport // under outboxLock
 	catchup    catchupState
-	undeclared sync.Map // the event names already warned about for a missing Keep
 }
 
 // staleReport is the last count of stale transient failures the outbox saw,
@@ -53,14 +52,15 @@ func New(opts Options) (*Bus, error) {
 // and a 5xx or a 429, forever and gives up only after MaxAttempts refusals (a
 // 4xx other than 400), or at once on a 400.
 //
-// An Event.Keep below MinKeepDays is an error, on a disabled bus too.
+// An Event.Keep that is not set or is below MinKeepDays is an error, on a
+// disabled bus too, so that a service's tests catch it.
 //
 // A nil error means the event is delivered or owed by the outbox. An error
 // means it is neither: the event could not be built (no name, a bad id, a
-// bad name prefix, a Keep below the floor, a payload encoding/json cannot
-// write) or the outbox could not store it. The
-// caller decides what that means for its own work. Cancelling ctx does not
-// cut the publish short; it only ends the causation and chain it carries.
+// bad name prefix, no Keep or one below the floor, a payload encoding/json
+// cannot write) or the outbox could not store it. The caller decides what that
+// means for its own work. Cancelling ctx does not cut the publish short; it
+// only ends the causation and chain it carries.
 func (b *Bus) Publish(ctx context.Context, e Event) (string, error) {
 	id := e.ID
 	if id == "" {
@@ -92,12 +92,6 @@ func (b *Bus) Publish(ctx context.Context, e Event) (string, error) {
 	if b.opts.Disabled {
 		b.log.Debug("eventstream disabled: event not published", "event", id, "name", name)
 		return id, nil
-	}
-	if !e.Keep.Declared() {
-		// By e.Name, not the prefixed one: it is the name the publisher declares.
-		if _, warned := b.undeclared.LoadOrStore(e.Name, true); !warned {
-			b.log.Warn("event published without Keep; declare how long qits-events keeps it", "name", e.Name)
-		}
 	}
 	occurred := e.OccurredAt
 	if occurred.IsZero() {

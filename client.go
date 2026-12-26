@@ -30,7 +30,7 @@ type outcome int
 
 const (
 	delivered   outcome = iota // 200 or 201: in the log
-	rejected                   // 400: the id is in the log with other content
+	rejected                   // 400: the id is in the log with other content, or the keep is missing
 	refused                    // any other status, in practice a 4xx: something answered no to this request
 	unavailable                // a 5xx or a 429: the bus answered, but cannot take an event now
 	unreachable                // no answer at all

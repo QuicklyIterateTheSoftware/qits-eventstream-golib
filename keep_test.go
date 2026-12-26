@@ -3,10 +3,8 @@ package eventstream
 import (
 	"bytes"
 	"context"
-	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -37,7 +35,6 @@ func TestPublishSendsKeepBetweenEnvironmentAndName(t *testing.T) {
 		{KeepForever, `"forever"`},
 		{KeepDays(10), `"10d"`},
 		{KeepDays(MinKeepDays), `"8d"`},
-		{Keep{}, `null`},
 	} {
 		if _, err := b.Publish(context.Background(), Event{Name: "X", OccurredAt: at, Keep: c.keep}); err != nil {
 			t.Fatal(err)
@@ -51,15 +48,18 @@ func TestPublishSendsKeepBetweenEnvironmentAndName(t *testing.T) {
 	}
 }
 
-func TestPublishRefusesAKeepBelowTheFloor(t *testing.T) {
+func TestPublishRefusesAMissingKeepAndOneBelowTheFloor(t *testing.T) {
 	for _, disabled := range []bool{false, true} {
 		f := newFakeEvents(t)
 		// failingDB: a store attempt would be errNotStored, not the keep error.
 		b := newTestBus(t, f, failingDB{}, nil, func(o *Options) { o.Disabled = disabled })
-		for _, days := range []int{7, 0, -1} {
-			_, err := b.Publish(context.Background(), Event{Name: "X", Keep: KeepDays(days)})
-			if err == nil || !strings.Contains(err.Error(), "below the minimum of 8d") {
-				t.Errorf("disabled %v, %d days: got %v", disabled, days, err)
+		for keep, says := range map[Keep]string{
+			{}: "Keep is not set", KeepDays(7): "below the minimum of 8d",
+			KeepDays(0): "below the minimum of 8d", KeepDays(-1): "below the minimum of 8d",
+		} {
+			id, err := b.Publish(context.Background(), Event{Name: "X", Keep: keep})
+			if id != "" || err == nil || !strings.Contains(err.Error(), "event X ") || !strings.Contains(err.Error(), says) {
+				t.Errorf("disabled %v, keep %q: got %q, %v; want an error that says %q", disabled, keep, id, err, says)
 			}
 		}
 		if f.putCount() != 0 {
@@ -68,43 +68,8 @@ func TestPublishRefusesAKeepBelowTheFloor(t *testing.T) {
 	}
 }
 
-func TestMissingKeepIsWarnedOncePerName(t *testing.T) {
-	f := newFakeEvents(t)
-	logs := &logRecords{}
-	shadow := false
-	b := newTestBus(t, f, failingDB{}, nil, func(o *Options) {
-		o.Logger = slog.New(logs)
-		o.NamePrefix = func(context.Context) string {
-			if shadow {
-				return "shadow."
-			}
-			return ""
-		}
-	})
-	publish := func(e Event) {
-		if _, err := b.Publish(context.Background(), e); err != nil {
-			t.Error(err)
-		}
-	}
-	var wg sync.WaitGroup
-	for range 20 {
-		wg.Go(func() { publish(Event{Name: "A"}) })
-	}
-	wg.Wait()
-	publish(Event{Name: "B", Keep: KeepForever})
-	if n := logs.count(slog.LevelWarn, "without Keep"); n != 1 {
-		t.Fatalf("20 publishes of A and a declared B: %d warnings", n)
-	}
-	publish(Event{Name: "B"})
-	shadow = true // the same name under a prefix is not a new one
-	publish(Event{Name: "A"})
-	if n := logs.count(slog.LevelWarn, "without Keep"); n != 2 {
-		t.Errorf("after A and B without Keep: %d warnings, want 2", n)
-	}
-}
-
 func TestKeepSurvivesTheOutbox(t *testing.T) {
-	for _, keep := range []Keep{KeepForever, KeepDays(10), {}} {
+	for _, keep := range []Keep{KeepForever, KeepDays(10)} {
 		db := testDB(t)
 		f := newFakeEvents(t)
 		f.status = func(n int) int {
@@ -129,9 +94,9 @@ func TestKeepSurvivesTheOutbox(t *testing.T) {
 	}
 }
 
-// A row an older build left in the outbox is there when V0002 is applied, and
-// is delivered with a null keep.
-func TestARowFromBeforeTheKeepColumnIsDelivered(t *testing.T) {
+// A row an older build left in the outbox is there when V0002 is applied, and is
+// sent as it is, with a null keep. qits-events refuses it for good.
+func TestARowWithoutAKeepIsSentAsItIs(t *testing.T) {
 	db := emptyDB(t)
 	migrate(t, db, 0, 1)
 	id := "00000000-0000-4000-8000-000000000001"
@@ -143,6 +108,7 @@ func TestARowFromBeforeTheKeepColumnIsDelivered(t *testing.T) {
 	}
 	migrate(t, db, 1, 2)
 	f := newFakeEvents(t)
+	f.status = func(int) int { return http.StatusBadRequest }
 	b := newTestBus(t, f, db, newClock(), nil)
 	if n, err := b.SweepOutbox(context.Background()); err != nil || n != 1 {
 		t.Fatalf("sweep: %d %v", n, err)
@@ -152,7 +118,7 @@ func TestARowFromBeforeTheKeepColumnIsDelivered(t *testing.T) {
 	if got := string(f.lastPut().body); got != want {
 		t.Errorf("body\n got %s\nwant %s", got, want)
 	}
-	if _, ok := readRow(t, db, id); ok {
-		t.Error("the delivered row is still in the outbox")
+	if r, ok := readRow(t, db, id); !ok || r.Status != "FAILED" {
+		t.Errorf("the refused row: %+v, there %v; want it FAILED", r, ok)
 	}
 }

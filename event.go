@@ -37,8 +37,8 @@ type Event struct {
 	// KeepForever or KeepDays(n). The publisher decides, and gives all events
 	// of one name the same time. An event that a consumer replays from the
 	// epoch (Listener.ReplayFromEpoch) must be kept for good. A wait reads up
-	// to 7 days back, hence the floor of MinKeepDays. The zero value declares
-	// nothing: it is sent as null, with one WARN per name.
+	// to 7 days back, hence the floor of MinKeepDays. It is required: Publish
+	// refuses an event without it, as qits-events does.
 	Keep Keep
 }
 
@@ -59,7 +59,7 @@ var KeepForever = Keep{forever: true}
 // KeepDays keeps the event for n days. Publish refuses an n below MinKeepDays.
 func KeepDays(n int) Keep { return Keep{inDays: true, days: n} }
 
-// Declared reports whether k states a time, also one Publish refuses.
+// Declared reports whether k states a time, also one below the floor.
 func (k Keep) Declared() bool { return k != Keep{} }
 
 // String is the wire form: "forever", "10d", or "" when not declared.
@@ -73,8 +73,11 @@ func (k Keep) String() string {
 	return ""
 }
 
-// check refuses a declared time below the floor.
+// check refuses a keep that is not set, or a time below the floor.
 func (k Keep) check() error {
+	if !k.Declared() {
+		return fmt.Errorf("Keep is not set: declare how long qits-events keeps the event, KeepForever or KeepDays(n) with n at least %d", MinKeepDays)
+	}
 	if k.inDays && k.days < MinKeepDays {
 		return fmt.Errorf("keep %s is below the minimum of %dd", k, MinKeepDays)
 	}

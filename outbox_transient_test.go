@@ -49,7 +49,7 @@ func TestTransientAnswersNeverRunAnEventOutOfTries(t *testing.T) {
 			b := newTestBus(t, f, db, c, func(o *Options) { o.Logger = slog.New(logs) })
 			f.status = func(int) int { return code }
 			ctx := context.Background()
-			id, err := b.Publish(ctx, Event{Name: "DeploymentActive"})
+			id, err := b.Publish(ctx, Event{Name: "DeploymentActive", Keep: KeepDays(30)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -108,7 +108,7 @@ func TestOtherRefusalsSpendTheBudget(t *testing.T) {
 			}
 			b := newTestBus(t, f, db, c, nil)
 			ctx := context.Background()
-			id, err := b.Publish(ctx, Event{Name: "X"})
+			id, err := b.Publish(ctx, Event{Name: "X", Keep: KeepDays(30)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -210,7 +210,7 @@ func TestRejectionsAndSpentRefusalsAreNeverRequeued(t *testing.T) {
 	failed(t, db, uuid(3), "404 not found", c.now().Add(-time.Minute))
 	failed(t, db, uuid(4), "400 old", c.now().Add(-48*time.Hour))
 	f.status = func(int) int { return http.StatusBadRequest }
-	inline, err := b.Publish(ctx, Event{Name: "X"})
+	inline, err := b.Publish(ctx, Event{Name: "X", Keep: KeepDays(30)})
 	if err != nil {
 		t.Fatal(err)
 	}

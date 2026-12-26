@@ -57,7 +57,7 @@ func (b *Bus) settle(r *row, d delivery) bool {
 	r.LastError = ptr(truncate(d.detail, 1024))
 	switch d.outcome {
 	case rejected:
-		b.giveUp(r, "is refused for good (its id is in the log with other content)")
+		b.giveUp(r, "is refused for good (its id is in the log with other content, or it has no valid keep)")
 		return true
 	case refused:
 		r.Refusals++

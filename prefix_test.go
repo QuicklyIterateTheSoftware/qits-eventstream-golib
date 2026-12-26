@@ -31,13 +31,13 @@ func TestNamePrefixIsDecidedPerPublish(t *testing.T) {
 	f := newFakeEvents(t)
 	b := newTestBus(t, f, failingDB{}, nil, func(o *Options) { o.NamePrefix = shadowFromCtx })
 	shadow := context.WithValue(context.Background(), shadowKey{}, true)
-	if _, err := b.Publish(shadow, Event{Name: "ReleaseRequestChanged"}); err != nil {
+	if _, err := b.Publish(shadow, Event{Name: "ReleaseRequestChanged", Keep: KeepDays(30)}); err != nil {
 		t.Fatal(err)
 	}
 	if got := sentName(t, f); got != "shadow.ReleaseRequestChanged" {
 		t.Errorf("sent %q", got)
 	}
-	if _, err := b.Publish(context.Background(), Event{Name: "ReleaseRequestChanged"}); err != nil {
+	if _, err := b.Publish(context.Background(), Event{Name: "ReleaseRequestChanged", Keep: KeepDays(30)}); err != nil {
 		t.Fatal(err)
 	}
 	if got := sentName(t, f); got != "ReleaseRequestChanged" {
@@ -49,7 +49,7 @@ func TestNamePrefixFromTheEnvironment(t *testing.T) {
 	t.Setenv("QITS_EVENTSTREAM_NAME_PREFIX", " shadow. ")
 	f := newFakeEvents(t)
 	b := newTestBus(t, f, failingDB{}, nil, nil)
-	if _, err := b.Publish(context.Background(), Event{Name: "X"}); err != nil {
+	if _, err := b.Publish(context.Background(), Event{Name: "X", Keep: KeepDays(30)}); err != nil {
 		t.Fatal(err)
 	}
 	if got := sentName(t, f); got != "shadow.X" {
@@ -58,7 +58,7 @@ func TestNamePrefixFromTheEnvironment(t *testing.T) {
 
 	// An option set in code wins over the environment.
 	b = newTestBus(t, f, failingDB{}, nil, func(o *Options) { o.NamePrefix = shadowFromCtx })
-	if _, err := b.Publish(context.Background(), Event{Name: "X"}); err != nil {
+	if _, err := b.Publish(context.Background(), Event{Name: "X", Keep: KeepDays(30)}); err != nil {
 		t.Fatal(err)
 	}
 	if got := sentName(t, f); got != "X" {
@@ -83,7 +83,7 @@ func TestBadNamePrefixIsRefused(t *testing.T) {
 	b := newTestBus(t, f, failingDB{}, nil, func(o *Options) {
 		o.NamePrefix = func(context.Context) string { return "shadow," }
 	})
-	if _, err := b.Publish(context.Background(), Event{Name: "X"}); err == nil || !strings.Contains(err.Error(), "name prefix") {
+	if _, err := b.Publish(context.Background(), Event{Name: "X", Keep: KeepDays(30)}); err == nil || !strings.Contains(err.Error(), "name prefix") {
 		t.Errorf("a bad prefix: %v", err)
 	}
 	if f.putCount() != 0 {
@@ -117,7 +117,7 @@ func TestPrefixedEventIsStoredAndDeliveredUnderThePrefixedNameOnly(t *testing.T)
 		}
 	})
 	ctx := context.Background()
-	id, err := b.Publish(ctx, Event{Name: "ReleaseRequestChanged"})
+	id, err := b.Publish(ctx, Event{Name: "ReleaseRequestChanged", Keep: KeepDays(30)})
 	if err != nil {
 		t.Fatal(err)
 	}

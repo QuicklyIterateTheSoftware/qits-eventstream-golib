@@ -93,7 +93,7 @@ func TestEnabledFalseTurnsTheBusOff(t *testing.T) {
 		t.Fatal("the bus is not disabled")
 	}
 	ctx := context.Background()
-	if id, err := b.Publish(ctx, Event{Name: "X"}); err != nil || id == "" {
+	if id, err := b.Publish(ctx, Event{Name: "X", Keep: KeepDays(30)}); err != nil || id == "" {
 		t.Errorf("publish: %q %v", id, err)
 	}
 	if r := b.CatchUpOne(ctx, "x"); r.Status != Incomplete {

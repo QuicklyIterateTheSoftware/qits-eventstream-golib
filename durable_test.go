@@ -151,7 +151,7 @@ func TestHandlerPublishRecordsTheCause(t *testing.T) {
 	b = newTestBus(t, f, db, newClock(), func(o *Options) {
 		o.Listeners = []Listener{{ConsumerID: "test.cause", Names: []string{"A"}, ReplayFromEpoch: true,
 			Handle: func(ctx context.Context, _ pgx.Tx, fr Frame) error {
-				_, err := b.Publish(ctx, Event{Name: "B"})
+				_, err := b.Publish(ctx, Event{Name: "B", Keep: KeepDays(30)})
 				return err
 			}}}
 	})

@@ -43,7 +43,7 @@ func TestUnansweredPublishGoesToTheOutboxAndTheSweeperDeliversIt(t *testing.T) {
 	b := newTestBus(t, f, db, c, nil)
 
 	start := time.Now()
-	id, err := b.Publish(context.Background(), Event{Name: "BuildSuccessful", Payload: map[string]string{"runId": "r1"}})
+	id, err := b.Publish(context.Background(), Event{Name: "BuildSuccessful", Keep: KeepDays(30), Payload: map[string]string{"runId": "r1"}})
 	took := time.Since(start)
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +94,7 @@ func TestOutboxFailureClasses(t *testing.T) {
 		f := newFakeEvents(t)
 		f.status = func(int) int { return http.StatusNotFound }
 		b := newTestBus(t, f, db, c, nil)
-		id, err := b.Publish(ctx, Event{Name: "X"})
+		id, err := b.Publish(ctx, Event{Name: "X", Keep: KeepDays(30)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +114,7 @@ func TestOutboxFailureClasses(t *testing.T) {
 		f := newFakeEvents(t)
 		f.status = func(int) int { return http.StatusBadRequest }
 		b := newTestBus(t, f, db, c, nil)
-		id, _ := b.Publish(ctx, Event{Name: "X"})
+		id, _ := b.Publish(ctx, Event{Name: "X", Keep: KeepDays(30)})
 		r, _ := readRow(t, db, id)
 		if r.Status != "FAILED" || r.Attempts != 1 {
 			t.Errorf("row %+v", r)
@@ -125,7 +125,7 @@ func TestOutboxFailureClasses(t *testing.T) {
 		f := newFakeEvents(t)
 		b := newTestBus(t, f, db, c, func(o *Options) { o.PublishTimeout = 300 * time.Millisecond })
 		f.srv.Close() // nothing answers
-		id, err := b.Publish(ctx, Event{Name: "X"})
+		id, err := b.Publish(ctx, Event{Name: "X", Keep: KeepDays(30)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -151,7 +151,7 @@ func TestCancelledCallerStillPublishes(t *testing.T) {
 	b := newTestBus(t, f, failingDB{}, nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := b.Publish(ctx, Event{Name: "X"}); err != nil {
+	if _, err := b.Publish(ctx, Event{Name: "X", Keep: KeepDays(30)}); err != nil {
 		t.Fatal(err)
 	}
 	if f.putCount() != 1 {
@@ -165,7 +165,7 @@ func owe(t *testing.T, b *Bus, f *fakeEvents, c *clock) string {
 	f.mu.Lock()
 	f.status = func(int) int { return http.StatusInternalServerError }
 	f.mu.Unlock()
-	id, err := b.Publish(context.Background(), Event{Name: "X"})
+	id, err := b.Publish(context.Background(), Event{Name: "X", Keep: KeepDays(30)})
 	if err != nil {
 		t.Fatal(err)
 	}
