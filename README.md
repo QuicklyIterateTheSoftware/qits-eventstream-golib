@@ -5,7 +5,8 @@ qits-eventstream-javalib. A service can announce that something happened, and
 consume what happened elsewhere, durably. The far end is qits-events, which
 stores the log.
 
-It is one package, `eventstream`, at the module root:
+It is one package, `eventstream`, at the module root, and `eventrule` for a service's tests
+([What may be an event](#what-may-be-an-event)):
 
 | | |
 | --- | --- |
@@ -158,6 +159,25 @@ publisher decides, and gives all events of one name the same time.
 
 The outbox stores it (`outbox_event.keep`), so a retry sends the same. A row
 stored before that column existed is sent with null.
+
+### What may be an event
+
+The rule is in the README of qits-events-goservice, "What belongs on the bus, and how much" (qits-5566): an
+event says how something came out, that somebody has to act, or that a thing others follow is another now.
+Measurements and states in between are none.
+
+Every service that publishes has one test that calls `eventrule.Check` with all events it can send (its map of
+`Keep`s) and, for each, a `Kind`, who acts on it (`ActedOnBy`) and the states it can tell (`States`). It fails for:
+
+- an event without an entry, an entry without an event, an entry that names nobody, an event without a `Keep`;
+- a word of the name or a state that sounds like a measurement (`Usage`, `Counted`, `Progress`) or like a state in
+  between (`Queued`, `Started`, `BUSY`, any word in `-ing`), unless `Although` says for that word why it is an
+  event all the same;
+- an `Although` that excuses nothing.
+
+Take `States` from where the code has them, so that a new one is seen: `eventrule.ValuesOf(t, dir, "ThingState")`
+reads the constants of a type, or call the function that decides what is sent. The words are a net, no proof:
+whether an event is right is for the reader of `ActedOnBy` to judge. `eventrule` depends on the standard library only.
 
 ## Name prefix
 
