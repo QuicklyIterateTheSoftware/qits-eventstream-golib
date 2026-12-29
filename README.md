@@ -228,9 +228,13 @@ A `Listener` gets every event it selects exactly once in effect, per
   outbox that could not deliver stores its event minutes later with the
   original `occurredAt`; paged by `occurredAt`, that event landed behind a
   watermark already past it and was never offered. A watermark written before
-  carries on from its id, with no migration. qits-events holds back events
-  stored in its last five seconds, so they arrive a sweep later; an id it does
-  not hold answers `400`, and the sweep reports `UNAVAILABLE` and tries again.
+  carries on from its id, with no migration. While qits-events holds back the
+  events of its last seconds (`QITS_EVENTS_STORED_SETTLE`), they arrive a sweep
+  later; an id it does not hold answers `400`, and the sweep reports
+  `UNAVAILABLE` and tries again.
+- Each of these reads names its listener in the header `X-Qits-Consumer`.
+  qits-events shows with it how far each one is behind (its metric
+  `qits.events.reader.lag`, qits-5571); an older qits-events ignores it.
 - A new consumer starts at the head of the log (the newest matching event),
   unless `ReplayFromEpoch` is set.
 - Each event is claimed in `consumed_event` and handled in one transaction

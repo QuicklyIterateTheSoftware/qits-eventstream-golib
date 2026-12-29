@@ -69,7 +69,7 @@ func PactNewest(ctx context.Context, client *http.Client, eventsURL string, name
 // (the same GET). It returns how many events the page held and whether it was
 // the last page. It is not for production use.
 func PactAfter(ctx context.Context, client *http.Client, eventsURL string, names []string) (events int, last bool, err error) {
-	p, err := pactClient(client, eventsURL).after(ctx, names, "")
+	p, err := pactClient(client, eventsURL).after(ctx, "", names, "")
 	if err != nil {
 		return 0, false, err
 	}

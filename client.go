@@ -17,6 +17,11 @@ import (
 const (
 	eventsPath  = "/events/api/events"
 	readTimeout = 10 * time.Second
+
+	// consumerHeader names the listener a catch-up read is for. qits-events shows
+	// with it how far each one is behind (qits.events.reader.lag, qits-5571); one
+	// from before that ignores it.
+	consumerHeader = "X-Qits-Consumer"
 )
 
 // PactPageSize is how many events one catch-up read asks for: the limit the
@@ -149,9 +154,11 @@ const storedOrder = "stored"
 // after reads the next page of events strictly after cursor, in the order the
 // log stored them. cursor is the id of the last row read, which qits-events
 // resolves to where that row was stored (an id it does not hold is a 400), or
-// "" for the first row it stored. qits-events holds back rows stored in its
-// last few seconds, so an insert that commits late cannot be paged past.
-func (c *client) after(ctx context.Context, names []string, cursor string) (page, error) {
+// "" for the first row it stored. It is up to qits-events that no row becomes
+// readable below one it already gave out: it gives positions under a lock, and
+// one from before qits-5571 holds back the rows of its last seconds. consumer
+// names the reader, "" for none.
+func (c *client) after(ctx context.Context, consumer string, names []string, cursor string) (page, error) {
 	q := url.Values{}
 	q.Set("order", storedOrder)
 	q.Set("limit", fmt.Sprint(pageSize))
@@ -159,7 +166,7 @@ func (c *client) after(ctx context.Context, names []string, cursor string) (page
 	if cursor != "" {
 		q.Set("cursor", cursor)
 	}
-	return c.get(ctx, q)
+	return c.get(ctx, consumer, q)
 }
 
 // newest reads the newest event with one of names, or nil when there is none.
@@ -167,7 +174,7 @@ func (c *client) newest(ctx context.Context, names []string) (*Frame, error) {
 	q := url.Values{}
 	q.Set("limit", "1")
 	setNames(q, names)
-	p, err := c.get(ctx, q)
+	p, err := c.get(ctx, "", q)
 	if err != nil || len(p.Events) == 0 {
 		return nil, err
 	}
@@ -191,7 +198,7 @@ func setNames(q url.Values, names []string) {
 	}
 }
 
-func (c *client) get(ctx context.Context, q url.Values) (page, error) {
+func (c *client) get(ctx context.Context, consumer string, q url.Values) (page, error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 	auth, err := c.bearer(ctx)
@@ -203,6 +210,11 @@ func (c *client) get(ctx context.Context, q url.Values) (page, error) {
 		return page{}, fmt.Errorf("%w: %v", errUnavailable, err)
 	}
 	req.Header.Set("Accept", "application/json")
+	// net/http refuses a request with a value no header can have, and a name is
+	// no reason not to read.
+	if consumer != "" && !strings.ContainsFunc(consumer, func(r rune) bool { return r < ' ' || r > '~' }) {
+		req.Header.Set(consumerHeader, consumer)
+	}
 	req.Header.Set("Authorization", auth)
 	res, err := c.http.Do(req)
 	if err != nil {

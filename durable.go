@@ -186,7 +186,7 @@ func (b *Bus) catchUpOne(ctx context.Context, l Listener) (res Result) {
 		if ctx.Err() != nil {
 			return fail(Incomplete, ctx.Err())
 		}
-		p, err := b.client.after(ctx, l.Names, cursor)
+		p, err := b.client.after(ctx, l.ConsumerID, l.Names, cursor)
 		if err != nil {
 			return fail(Unavailable, err)
 		}

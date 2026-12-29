@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -139,6 +140,30 @@ func TestReplayFromEpochAndSelects(t *testing.T) {
 	}
 	if got := fmt.Sprint(f.reads[0]); got != "limit=200&order=stored" {
 		t.Errorf("first read %q: a replaying listener reads from the start with no name filter", got)
+	}
+}
+
+// Each catch-up read names its listener, for qits-events' figure of how far each
+// is behind (qits-5571). The read for the first watermark is none, and an id no
+// header can carry must not stop the listener.
+func TestACatchUpReadNamesItsListener(t *testing.T) {
+	f := newFakeEvents(t)
+	f.add(frame(1, "A"))
+	rec := &recorder{}
+	b := newTestBus(t, f, testDB(t), newClock(), func(o *Options) {
+		o.Listeners = []Listener{
+			{ConsumerID: "test.one", Names: []string{"A"}, Handle: rec.handle},
+			{ConsumerID: "test.two", Names: []string{"A"}, ReplayFromEpoch: true, Handle: rec.handle},
+			{ConsumerID: "test\nthrée", Names: []string{"A"}, ReplayFromEpoch: true, Handle: rec.handle},
+		}
+	})
+	for _, r := range b.CatchUp(context.Background()) {
+		if !r.ReachedLogHead() {
+			t.Errorf("%+v", r)
+		}
+	}
+	if want := []string{"", "test.one", "test.two", ""}; !slices.Equal(f.from, want) {
+		t.Errorf("the reads named %q, want %q", f.from, want)
 	}
 }
 

@@ -35,6 +35,7 @@ type fakeEvents struct {
 	stored []Frame // in the order add stored them: order=stored
 	puts   []recordedPut
 	reads  []string
+	from   []string // the consumerHeader of each read
 	status func(n int) int // the answer to the n-th PUT (from 0); 201 when nil
 	hang   chan struct{}   // when set, a PUT waits for it or for the client to give up
 	down   bool            // answer every read 503
@@ -121,6 +122,7 @@ func (f *fakeEvents) list(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reads = append(f.reads, r.URL.RawQuery)
+	f.from = append(f.from, strings.Join(r.Header.Values(consumerHeader), "|"))
 	if r.Header.Get("Authorization") != "Bearer test-token" {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
