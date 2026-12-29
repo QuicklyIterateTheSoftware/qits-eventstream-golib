@@ -130,8 +130,8 @@ func (b *Bus) due(ctx context.Context) ([]row, error) {
 // it, and nothing writes a FAILED row afterwards (the sweep never selects
 // one). An older row is not replayed: an event delivered hours late, a
 // DeploymentActive for a deployment redeployed since, misleads the consumers
-// that build state from it. It stays FAILED, untouched, and is counted in a
-// WARN; replaying one is a person's deliberate call, if at all.
+// that build state from it. It stays FAILED, untouched, and is counted at
+// INFO; replaying one is a person's deliberate call, if at all.
 func (b *Bus) revive(ctx context.Context) error {
 	now := b.opts.now()
 	cutoff := now.Add(-b.opts.ReviveWindow)
@@ -150,19 +150,19 @@ func (b *Bus) revive(ctx context.Context) error {
 		return fmt.Errorf("count stale transient failures: %w", err)
 	}
 	if b.staleWorthReporting(stale, now) {
-		b.log.Warn("FAILED outbox events were given up on for a 5xx or 429 answer longer ago than the revive window and are not replayed; replay one deliberately, if at all",
+		b.log.Info("FAILED outbox events were given up on for a 5xx or 429 answer longer ago than the revive window and are not replayed; replay one deliberately, if at all",
 			"stale", stale, "window", b.opts.ReviveWindow)
 	}
 	return nil
 }
 
 // staleWorthReporting says whether this sweep's count of stale transient
-// failures earns the WARN: when it differs from the last count seen (the first
-// sweep included), and otherwise once staleReportInterval has passed since the
-// last WARN. A zero is remembered but never said, so a row that turns stale
-// after the table was clean is said at once. Kept in memory: a restart says it
-// once more. Called under outboxLock. Measured in the Java library on
-// 2026-12-20: said every sweep, one stale row was a WARN every ten seconds.
+// failures is worth logging: when it differs from the last count seen (the
+// first sweep included), and otherwise once staleReportInterval has passed
+// since the last log. A zero is remembered but never said, so a row that turns
+// stale after the table was clean is said at once. Kept in memory: a restart
+// says it once more. Called under outboxLock. Measured in the Java library on
+// 2026-12-20: said every sweep, one stale row was a line every ten seconds.
 func (b *Bus) staleWorthReporting(stale int64, now time.Time) bool {
 	changed := stale != b.stale.count
 	b.stale.count = stale

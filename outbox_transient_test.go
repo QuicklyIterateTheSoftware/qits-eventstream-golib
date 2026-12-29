@@ -240,7 +240,7 @@ func TestRejectionsAndSpentRefusalsAreNeverRequeued(t *testing.T) {
 }
 
 // The revival is bounded: a row failed longer ago than ReviveWindow stays
-// FAILED, untouched, and is counted in a WARN.
+// FAILED, untouched, and is counted at INFO.
 func TestReviveWindow(t *testing.T) {
 	t.Run("default one hour", func(t *testing.T) {
 		db, f, c := testDB(t), newFakeEvents(t), newClock()
@@ -267,8 +267,11 @@ func TestReviveWindow(t *testing.T) {
 		if f.putCount() != 1 {
 			t.Errorf("%d PUTs, want the recent row only", f.putCount())
 		}
-		if logs.count(slog.LevelWarn, "not replayed") != 1 || !strings.Contains(logs.text(), "stale=2") {
-			t.Errorf("the stale rows were not counted in a WARN:\n%s", logs.text())
+		if logs.count(slog.LevelInfo, "not replayed") != 1 || !strings.Contains(logs.text(), "stale=2") {
+			t.Errorf("the stale rows were not counted at INFO:\n%s", logs.text())
+		}
+		if logs.count(slog.LevelWarn, "not replayed") != 0 {
+			t.Errorf("stale rows must not log at WARN:\n%s", logs.text())
 		}
 	})
 
@@ -296,39 +299,42 @@ func TestReviveWindow(t *testing.T) {
 	})
 }
 
-// The stale WARN is said when the count changes, and at most hourly otherwise.
-func TestStaleWarnIsThrottled(t *testing.T) {
+// The stale INFO line is said when the count changes, and at most hourly otherwise.
+func TestStaleReportIsThrottled(t *testing.T) {
 	db, f, c := testDB(t), newFakeEvents(t), newClock()
 	logs := &logRecords{}
 	b := newTestBus(t, f, db, c, func(o *Options) { o.Logger = slog.New(logs) })
 	ctx := context.Background()
-	warns := func(want int, when string) {
+	reports := func(want int, when string) {
 		t.Helper()
 		if _, err := b.SweepOutbox(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if n := logs.count(slog.LevelWarn, "not replayed"); n != want {
-			t.Fatalf("%s: %d stale WARNs, want %d", when, n, want)
+		if n := logs.count(slog.LevelInfo, "not replayed"); n != want {
+			t.Fatalf("%s: %d stale INFO lines, want %d", when, n, want)
+		}
+		if n := logs.count(slog.LevelWarn, "not replayed"); n != 0 {
+			t.Fatalf("%s: %d stale WARNs, want 0", when, n)
 		}
 	}
 
-	warns(0, "a clean table")
+	reports(0, "a clean table")
 	failed(t, db, uuid(1), "500 boom", c.now().Add(-2*time.Hour))
-	warns(1, "the first sweep that sees one")
+	reports(1, "the first sweep that sees one")
 	c.advance(10 * time.Second)
-	warns(1, "the next sweep, same count")
+	reports(1, "the next sweep, same count")
 	c.advance(59 * time.Minute)
-	warns(1, "within the hour")
+	reports(1, "within the hour")
 	c.advance(time.Minute)
-	warns(2, "an hour after the last WARN")
+	reports(2, "an hour after the last report")
 	c.advance(10 * time.Second)
-	warns(2, "right after")
+	reports(2, "right after")
 	failed(t, db, uuid(2), "429 busy", c.now().Add(-3*time.Hour))
-	warns(3, "the count rose")
+	reports(3, "the count rose")
 	if _, err := db.Exec(ctx, `delete from outbox_event`); err != nil {
 		t.Fatal(err)
 	}
-	warns(3, "the count fell to zero")
+	reports(3, "the count fell to zero")
 	failed(t, db, uuid(3), "500 boom", c.now().Add(-2*time.Hour))
-	warns(4, "a row turned stale after the table was clean")
+	reports(4, "a row turned stale after the table was clean")
 }

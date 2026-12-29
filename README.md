@@ -127,7 +127,7 @@ that failed it stamps it; nothing writes a `FAILED` row afterwards). This build
 never fails a row on such an answer, so only rows an older build abandoned
 match. Older ones are **not** replayed: an event delivered hours late (a
 `DeploymentActive` for a deployment redeployed since) misleads its consumers.
-They stay `FAILED`, untouched, and a WARN counts them, said when the count
+They stay `FAILED`, untouched, and an INFO line counts them, said when the count
 changes and at most hourly otherwise; replaying one is a person's deliberate
 call, if at all. A 400 and a spent 4xx budget stay `FAILED` at any age.
 

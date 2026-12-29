@@ -22,7 +22,7 @@ of qits-integrations-golib's `pgtest/pgtest.go`; keep it equal when that changes
   silently.
 - **Revival is bounded.** The sweep requeues `FAILED` rows given up on for a
   5xx or 429 only within `ReviveWindow` (from `updated_at`); older ones stay
-  `FAILED` and are counted in a throttled WARN, never replayed by the library.
+  `FAILED` and are counted in a throttled INFO line, never replayed by the library.
   Never widen it to all ages: a stale event delivered late misleads consumers.
   A 400 is never requeued.
 - **The domain is written once**, in the `go.mod` module line.

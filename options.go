@@ -114,7 +114,7 @@ type Options struct {
 	// a 5xx or a 429 for the sweep to requeue it, measured from when it was
 	// marked FAILED. This build never fails a row on such an answer, so it only
 	// decides which leftovers of an older build are replayed; older ones stay
-	// FAILED and are counted in a WARN, since an event delivered hours late
+	// FAILED and are counted at INFO, since an event delivered hours late
 	// misleads its consumers. Default 1 h, as the Java library's
 	// qits.eventstream.revive-window.
 	ReviveWindow time.Duration
